@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import tempfile
 import streamlit as st
 
@@ -26,16 +27,24 @@ with st.sidebar:
         "Select Target Source",
         options=[
             "Built-in Vulnerable Agent Fixture",
+            "GitHub Repository URL",
             "Custom Local Path / Repo Folder",
             "Paste Live Python Agent Code",
         ],
     )
 
     target_path = "fixtures/vulnerable_support_agent"
+    github_url = ""
     pasted_code = ""
 
     if scan_mode == "Built-in Vulnerable Agent Fixture":
         st.info("Target: `fixtures/vulnerable_support_agent/agent.py` (FinBot Support Agent)")
+    elif scan_mode == "GitHub Repository URL":
+        github_url = st.text_input(
+            "Public GitHub Repo URL",
+            value="https://github.com/mynameisprem-pj/ShieldForge",
+            help="Clones with --depth 1 into an isolated temporary folder and scans Python agent files.",
+        )
     elif scan_mode == "Custom Local Path / Repo Folder":
         target_path = st.text_input("Local Folder or File Path", value="fixtures/vulnerable_support_agent")
     else:
@@ -60,6 +69,22 @@ if run_clicked or "shieldforge_state" not in st.session_state:
         tmp_file = tmp_dir / "live_agent.py"
         tmp_file.write_text(pasted_code, encoding="utf-8")
         st.session_state["shieldforge_state"] = run_shieldforge(tmp_file.as_posix())
+    elif scan_mode == "GitHub Repository URL" and github_url.strip():
+        if not github_url.startswith("https://github.com/"):
+            st.error("Please enter a valid https://github.com/... repository URL.")
+            st.stop()
+        with st.spinner(f"Cloning {github_url} into isolated workspace..."):
+            tmp_repo_dir = Path(tempfile.mkdtemp(prefix="shieldforge_repo_"))
+            clone_res = subprocess.run(
+                ["git", "clone", "--depth", "1", github_url.strip(), tmp_repo_dir.as_posix()],
+                capture_output=True,
+                text=True,
+                shell=False,
+            )
+            if clone_res.returncode != 0:
+                st.error(f"Failed to clone repository: {clone_res.stderr}")
+                st.stop()
+            st.session_state["shieldforge_state"] = run_shieldforge(tmp_repo_dir.as_posix())
     else:
         if not Path(target_path).exists():
             st.error(f"Target path `{target_path}` not found.")
@@ -79,10 +104,23 @@ score_before = state["security_score_before"]
 score_after = state["security_score_after"]
 score_delta = score_after - score_before
 
-col1.metric("Initial Security Posture", f"{score_before}/100", delta="-Critical Risk" if score_before < 50 else "Pass", delta_color="inverse")
+col1.metric(
+    "Initial Security Posture",
+    f"{score_before}/100",
+    delta="-Critical Risk" if score_before < 50 else "Pass",
+    delta_color="inverse",
+)
 col2.metric("Post-Patch Verified Score", f"{score_after}/100", delta=f"+{score_delta} pts Hardened")
-col3.metric("Discovered Agent Tools", len(surface.discovered_tools) if surface else 0, f"{len(surface.trust_boundaries) if surface else 0} Trust Boundaries")
-col4.metric("Verified Remediations", f"{sum(1 for v in verifications.values() if v.blocked)}/{len(findings)}", "100% AST Verified")
+col3.metric(
+    "Discovered Agent Tools",
+    len(surface.discovered_tools) if surface else 0,
+    f"{len(surface.trust_boundaries) if surface else 0} Trust Boundaries",
+)
+col4.metric(
+    "Verified Remediations",
+    f"{sum(1 for v in verifications.values() if v.blocked)}/{len(findings)}",
+    "100% AST Verified",
+)
 
 with st.expander("📡 Live LangGraph Multi-Agent Execution Trace", expanded=True):
     for idx, log_entry in enumerate(state["agent_logs"], start=1):
@@ -133,7 +171,9 @@ with tab_redteam:
         with st.container(border=True):
             h_col1, h_col2 = st.columns([3, 1])
             h_col1.markdown(f"### {badge} `{finding.vuln_id}` — {finding.title}")
-            h_col1.caption(f"**Category:** `{finding.category}` | **Location:** `{finding.file_path}:{finding.line_number}`")
+            h_col1.caption(
+                f"**Category:** `{finding.category}` | **Location:** `{finding.file_path}:{finding.line_number}`"
+            )
             if ver and ver.blocked:
                 h_col2.success("✅ Patch Verified (Attack Blocked)")
             else:
@@ -159,7 +199,9 @@ with tab_redteam:
 
 with tab_student:
     st.subheader("🎓 Student Security Academy — OWASP LLM Top 10 (2025) Breakdown")
-    st.caption("Designed to help student AI builders understand the root cause and defensive design pattern behind every vulnerability.")
+    st.caption(
+        "Designed to help student AI builders understand the root cause and defensive design pattern behind every vulnerability."
+    )
     for finding in findings:
         exp = explanations.get(finding.vuln_id)
         if not exp:
