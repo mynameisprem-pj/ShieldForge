@@ -23,64 +23,91 @@ Developers and students are shipping autonomous AI agents at record speed—givi
 ## 🏗️ LangGraph Multi-Agent Architecture
 
 ```text
-                       ┌─────────────────────────┐
-                       │   Target AI Agent Repo  │
-                       │ (Local / GitHub / Code) │
-                       └────────────┬────────────┘
+[Target AI Agent Repo (Local / GitHub / Live Code)]
+                       │
+                       ▼
+         ┌───────────────────────────┐
+         │      1. Mapper Agent      │
+         │ Python AST Sink Discovery │
+         └─────────────┬─────────────┘
+                       │
+                       ▼
+         ┌───────────────────────────┐
+         │     2. Auditor Agent      │
+         │ Evaluates OWASP Vectors   │
+         └─────────────┬─────────────┘
+                       │
+          ┌────────────┴────────────┐
+    0 Findings                 >=1 Findings
+          │                         │
+          ▼                         ▼
+   ┌─────────────┐    ┌───────────────────────────┐
+   │ END (100%)  │    │      3. Patcher Agent     │
+   └─────────────┘    │ Unified Git Diff Hardener │
+                      └─────────────┬─────────────┘
                                     │
                                     ▼
-                    ┌───────────────────────────────┐
-                    │       1. Mapper Agent         │
-                    │  Python AST Sink & Boundary   │
-                    │  Discovery (Ignore Comments)  │
-                    └───────────────┬───────────────┘
+                      ┌───────────────────────────┐
+                      │     4. Verifier Agent     │
+                      │ AST & Guard Verification  │
+                      └─────────────┬─────────────┘
                                     │
                                     ▼
-                    ┌───────────────────────────────┐
-                    │       2. Auditor Agent        │
-                    │  Evaluates Prompt, Shell, DB, │
-                    │  & Network Egress Vectors     │
-                    └───────────────┬───────────────┘
+                      ┌───────────────────────────┐
+                      │     5. Explainer Agent    │
+                      │ Student OWASP Lesson Card │
+                      └─────────────┬─────────────┘
                                     │
-                       ┌────────────┴────────────┐
-         0 Findings    │                         │ >=1 Findings
-       ┌───────────────┘                         └───────────────┐
-       ▼                                                         ▼
-┌──────────────┐                                 ┌───────────────────────────────┐
-│     END      │                                 │       3. Patcher Agent        │
-│ (Score: 100) │                                 │  Synthesizes Hardened Code &  │
-└──────────────┘                                 │  Standard Unified Git Diffs   │
-                                                 └───────────────┬───────────────┘
-                                                                 │
-                                                                 ▼
-                                                 ┌───────────────────────────────┐
-                                                 │       4. Verifier Agent       │
-                                                 │  Re-Parses AST & Confirms     │
-                                                 │  Controls Block Attack Vector │
-                                                 └───────────────┬───────────────┘
-                                                                 │
-                                                                 ▼
-                                                 ┌───────────────────────────────┐
-                                                 │      5. Explainer Agent       │
-                                                 │  Generates Student Academy    │
-                                                 │  Cards (OWASP LLM Top 10)     │
-                                                 └───────────────┬───────────────┘
-                                                                 │
-                                                                 ▼
-                                                          ┌──────────────┐
-                                                          │     END      │
-                                                          └──────────────┘
-🛡️ Threat Coverage (OWASP LLM Top 10 — 2025)IDCategoryOWASP MappingWhat ShieldForge DetectsAutomated Remediation & VerificationSF-001PROMPT_INJECTIONLLM01:2025 Prompt InjectionRaw untrusted input interpolated directly into system prompt templatesTag sanitization + <user_input> structural XML sandboxingSF-002EXCESSIVE_AGENCYLLM06:2025 Excessive AgencyUnrestricted subprocess.run(..., shell=True) or os.system in agent toolsEnforces strict ALLOWED_COMMANDS set + shell=False argument arraySF-003TOOL_MISUSELLM05:2025 Improper Output HandlingDynamic f-string SQL query construction in agent database toolsReplaces f-strings with parameterized ? tuple bindings + least-privilege columnsSF-004DATA_EXFILTRATIONLLM02:2025 Sensitive Info DisclosureUnbounded outbound webhook requests leaking runtime environment secretsEnforces HTTPS ALLOWED_DOMAINS via urlparse + strips secret tokens⚡ Quickstart (Run in 30 Seconds)1. Install in Virtual EnvironmentBashpython3 -m venv .venv
+                                    ▼
+                             ┌─────────────┐
+                             │     END     │
+                             └─────────────┘
+```
+
+---
+
+## 🛡️ Threat Coverage (OWASP LLM Top 10 — 2025)
+
+| ID | Category | OWASP Mapping | What ShieldForge Detects | Automated Remediation & Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| **SF-001** | `PROMPT_INJECTION` | **LLM01:2025** Prompt Injection | Raw untrusted input interpolated directly into system prompt templates | Tag sanitization + `<user_input>` structural XML sandboxing |
+| **SF-002** | `EXCESSIVE_AGENCY` | **LLM06:2025** Excessive Agency | Unrestricted `subprocess.run(..., shell=True)` or `os.system` in agent tools | Enforces strict `ALLOWED_COMMANDS` set + `shell=False` argument array |
+| **SF-003** | `TOOL_MISUSE` | **LLM05:2025** Improper Output Handling | Dynamic f-string SQL query construction in agent database tools | Replaces f-strings with parameterized `?` tuple bindings + least-privilege columns |
+| **SF-004** | `DATA_EXFILTRATION` | **LLM02:2025** Sensitive Info Disclosure | Unbounded outbound webhook requests leaking runtime environment secrets | Enforces HTTPS `ALLOWED_DOMAINS` via `urlparse` + strips secret tokens |
+
+---
+
+## ⚡ Quickstart (Run in 30 Seconds)
+
+### 1. Install in Virtual Environment
+```bash
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-2. Run the Interactive Web DashboardBashstreamlit run app.py
-3. Run the Terminal CLI (Human Report or CI/CD JSON)Bash# Rich terminal report
-shieldforge fixtures/vulnerable_support_agent
+```
 
-# Machine-readable JSON for CI pipelines
+### 2. Run the Interactive Web Dashboard
+```bash
+streamlit run app.py
+```
+
+### 3. Run the Terminal CLI (Human Report or CI/CD JSON)
+```bash
+shieldforge fixtures/vulnerable_support_agent
 shieldforge fixtures/vulnerable_support_agent --json
-4. Run the Automated Test SuiteBashpytest -v
-📂 Repository StructurePlaintextShieldForge/
+```
+
+### 4. Run the Automated Test Suite
+```bash
+pytest -v
+```
+
+---
+
+## 📂 Repository Structure
+
+```text
+ShieldForge/
 ├── app.py                                    # Interactive Streamlit Security Command Center
 ├── pyproject.toml                            # Package configuration & CLI entrypoint
 ├── fixtures/
@@ -99,3 +126,4 @@ shieldforge fixtures/vulnerable_support_agent --json
 │           ├── verifier.py                   # Agent 4: AST syntax & control invariant verifier
 │           └── explainer.py                  # Agent 5: Student OWASP Top 10 educator
 └── tests/                                    # 12 unit & end-to-end LangGraph tests
+```
