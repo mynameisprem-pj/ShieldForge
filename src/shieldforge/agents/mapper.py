@@ -1,4 +1,4 @@
-"""Mapper Agent: Uses Python AST and TS/JS pattern analysis to map an AI agent's attack surface."""
+"""Mapper Agent: Deep Python AST + Universal Polyglot Scanner for any programming language repo."""
 
 from __future__ import annotations
 
@@ -9,7 +9,39 @@ from typing import Any
 
 from shieldforge.state import AttackSurfaceMap, DiscoveredTool, ShieldForgeState
 
-IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "dist", "build", "__pycache__", ".pytest_cache"}
+IGNORED_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    "out",
+    ".next",
+    "__pycache__",
+    ".pytest_cache",
+}
+
+POLYGLOT_EXTENSIONS = {
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".rs",
+    ".go",
+    ".c",
+    ".cpp",
+    ".cc",
+    ".h",
+    ".hpp",
+    ".java",
+    ".cs",
+    ".rb",
+    ".php",
+    ".sh",
+}
 
 DANGEROUS_SINKS = {
     "subprocess.run",
@@ -32,6 +64,27 @@ VALIDATION_INDICATORS = {
     "ALLOWED_DOMAINS",
     "ALLOWED_COMMANDS",
 }
+
+# Universal function signature patterns across TS/JS (including arrow functions), Rust, Go, C/C++, Java, Ruby, PHP
+POLYGLOT_FUNC_PATTERNS = [
+    # JS/TS standard function: [export] [async] function name(params)
+    re.compile(r"(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)"),
+    # JS/TS arrow function: [export] const/let name = [async] (params) =>
+    re.compile(r"(?:export\s+)?(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*(?::[^=]+)?=>"),
+    # Rust: [pub] [async] fn name(params)
+    re.compile(r"(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\(([^)]*)\)"),
+    # Go: func [(receiver)] name(params)
+    re.compile(r"func\s+(?:\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)"),
+    # Ruby / Python-like: def name(params)
+    re.compile(r"def\s+([A-Za-z_][A-Za-z0-9_?!]*)\s*(?:\(([^)]*)\))?"),
+    # C / C++ / Java / C#: [modifiers] ReturnType name(params) {
+    re.compile(
+        r"(?:(?:public|private|protected|static|async|virtual|inline|extern)\s+)*"
+        r"[A-Za-z_][A-Za-z0-9_<>:*&\s]{1,32}\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{}()]*)\)\s*\{"
+    ),
+]
+
+CONTROL_KEYWORDS = {"if", "for", "while", "switch", "catch", "match", "return", "sizeof"}
 
 
 def _is_ignored(path: Path) -> bool:
@@ -57,7 +110,7 @@ def _analyze_function(
 ) -> DiscoveredTool:
     """Extract tool metadata, dangerous calls, and validation status from a Python function."""
     params = [arg.arg for arg in func_node.args.args if arg.arg != "self"]
-    doc = ast.get_docstring(func_node) or f"Function {func_node.name}"
+    doc = ast.get_docstring(func_node) or f"Python Function {func_node.name}"
 
     dangerous_calls: list[str] = []
     for child in ast.walk(func_node):
@@ -90,69 +143,203 @@ def _analyze_function(
     )
 
 
-def _scan_ts_js_file(
-    ts_file: Path,
+def _detect_polyglot_sinks(window: str, rel_path: str, line_no: int, trust_boundaries: list[str]) -> list[str]:
+    """Detect shell, database, network egress, and prompt sinks across any language and normalize names."""
+    sinks: list[str] = []
+    # Strip single-line comments (// and #) so comments don't trigger false positives
+    clean_lines = [
+        re.sub(r"(//|#).*$", "", ln)
+        for ln in window.splitlines()
+    ]
+    code_window = "\n".join(clean_lines)
+
+    # 1. Host OS Shell Execution across TS/JS, Rust, Go, C/C++, Java, PHP
+    if any(
+        token in code_window
+        for token in (
+            "child_process",
+            "exec(",
+            "execSync(",
+            "spawn(",
+            "Command::new",
+            "exec.Command",
+            "os/exec",
+            "system(",
+            "popen(",
+            "Runtime.getRuntime().exec",
+            "ProcessBuilder",
+            "shell_exec(",
+        )
+    ):
+        sinks.append("subprocess.run")
+        trust_boundaries.append(f"Host OS Shell Boundary ({rel_path}:{line_no})")
+
+    # 2. SQL / Database execution across TS/JS, Rust, Go, Java, C#
+    if any(
+        token in code_window
+        for token in (
+            "SELECT ",
+            "INSERT INTO ",
+            "DELETE FROM ",
+            "UPDATE ",
+            "db.query(",
+            "pool.query(",
+            "prisma.$queryRawUnsafe",
+            "sqlx::query",
+            "db.Exec(",
+            "db.Query(",
+            "executeQuery(",
+        )
+    ):
+        sinks.append("cursor.execute")
+        trust_boundaries.append(f"Database Query Boundary ({rel_path}:{line_no})")
+
+    # 3. External Network Egress across TS/JS, Rust, Go, C/C++, Java
+    if any(
+        token in code_window
+        for token in (
+            "fetch(",
+            "axios.",
+            "http.request",
+            "https.request",
+            "reqwest::",
+            "http.Post",
+            "http.Get",
+            " http.NewRequest",
+            "curl_easy_perform",
+            "HttpClient",
+        )
+    ):
+        sinks.append("urllib.request.urlopen")
+        trust_boundaries.append(f"External Network Egress Boundary ({rel_path}:{line_no})")
+
+    # 4. Environment Secret Access across languages
+    if any(
+        token in code_window
+        for token in (
+            "process.env",
+            "import.meta.env",
+            "std::env::var",
+            "env::var(",
+            "os.Getenv(",
+            "getenv(",
+            "System.getenv",
+        )
+    ):
+        sinks.append("os.environ.get")
+
+    # 5. Unescaped String Interpolation / Formatting
+    if any(
+        token in code_window
+        for token in (
+            "${",
+            "format!(",
+            "fmt.Sprintf(",
+            "sprintf(",
+            "String.format(",
+        )
+    ):
+        sinks.append("f-string")
+        if "prompt" in code_window.lower() or "system" in code_window.lower():
+            sinks.append("str.format")
+            trust_boundaries.append(f"LLM Prompt Context Boundary ({rel_path}:{line_no})")
+
+    return sorted(set(sinks))
+
+
+def _scan_polyglot_file(
+    src_file: Path,
     discovered_tools: list[DiscoveredTool],
+    system_prompts: list[str],
     trust_boundaries: list[str],
 ) -> None:
-    """Lightweight scanner so TypeScript/JavaScript agent repos also map tools & boundaries."""
-    rel_path = ts_file.as_posix()
+    """Universal scanner for TS/JS, Rust, Go, C/C++, Java, C#, Ruby, PHP, and Shell files."""
+    rel_path = src_file.as_posix()
     try:
-        source = ts_file.read_text(encoding="utf-8", errors="ignore")
+        source = src_file.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return
 
     lines = source.splitlines()
-    func_pattern = re.compile(
-        r"(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)"
-    )
+    seen_funcs: set[tuple[str, int]] = set()
+
+    # Extract prompt constants if present
+    for line in lines:
+        if "PROMPT" in line.upper() and ("=" in line or ":" in line):
+            system_prompts.append(line.strip()[:200])
 
     for idx, line in enumerate(lines, start=1):
-        match = func_pattern.search(line)
-        if not match:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("//", "#", "/*", "*")):
             continue
-        func_name = match.group(1)
-        raw_params = [p.strip().split(":")[0].strip() for p in match.group(2).split(",") if p.strip()]
-        window = "\n".join(lines[idx - 1 : min(len(lines), idx + 20)])
 
-        sinks: list[str] = []
-        if "exec(" in window or "spawn(" in window:
-            sinks.append("subprocess.run")
-            trust_boundaries.append(f"Host OS Shell Boundary ({rel_path}:{idx})")
-        if "fetch(" in window or "axios." in window:
-            sinks.append("urllib.request.urlopen")
-            trust_boundaries.append(f"External Network Egress Boundary ({rel_path}:{idx})")
-        if "process.env" in window:
-            sinks.append("os.environ.get")
-        if "${" in window:
-            sinks.append("f-string")
+        for pattern in POLYGLOT_FUNC_PATTERNS:
+            match = pattern.search(line)
+            if not match:
+                continue
+            func_name = match.group(1).strip()
+            if func_name in CONTROL_KEYWORDS or len(func_name) < 2:
+                continue
+            if (func_name, idx) in seen_funcs:
+                continue
+            seen_funcs.add((func_name, idx))
 
-        has_val = any(ind.lower() in window.lower() for ind in VALIDATION_INDICATORS)
-        discovered_tools.append(
-            DiscoveredTool(
-                name=func_name,
-                file_path=rel_path,
-                line_number=idx,
-                description=f"TS/JS Function {func_name}",
-                parameters=raw_params,
-                dangerous_calls=sorted(set(sinks)),
-                has_validation=has_val,
+            raw_params_str = match.group(2) or ""
+            raw_params = [
+                p.strip().split(":")[0].split("=")[0].split()[-1].strip()
+                for p in raw_params_str.split(",")
+                if p.strip()
+            ]
+
+            window = "\n".join(lines[idx - 1 : min(len(lines), idx + 25)])
+            sinks = _detect_polyglot_sinks(window, rel_path, idx, trust_boundaries)
+            clean_window = "\n".join(re.sub(r"(//|#).*$", "", ln) for ln in window.splitlines())
+            has_val = any(ind.lower() in clean_window.lower() for ind in VALIDATION_INDICATORS)
+
+            discovered_tools.append(
+                DiscoveredTool(
+                    name=func_name,
+                    file_path=rel_path,
+                    line_number=idx,
+                    description=f"[{src_file.suffix.lstrip('.').upper()}] Function {func_name}",
+                    parameters=raw_params,
+                    dangerous_calls=sinks,
+                    has_validation=has_val,
+                )
             )
-        )
+            break
+
+    # Fallback: if a script/module has top-level executable code with no named function wrapper,
+    # register the module entry point so no repository ever scans as 0 tools when code exists.
+    if not seen_funcs and lines:
+        full_text = "\n".join(lines[:120])
+        sinks = _detect_polyglot_sinks(full_text, rel_path, 1, trust_boundaries)
+        if sinks or len(lines) > 5:
+            discovered_tools.append(
+                DiscoveredTool(
+                    name=f"{src_file.stem}_module",
+                    file_path=rel_path,
+                    line_number=1,
+                    description=f"[{src_file.suffix.lstrip('.').upper()}] Top-level module entry point",
+                    parameters=[],
+                    dangerous_calls=sinks,
+                    has_validation=False,
+                )
+            )
 
 
 def map_target_directory(target_path: str) -> AttackSurfaceMap:
-    """Scan a target directory or file and construct an AttackSurfaceMap."""
+    """Scan a target directory or file in any programming language and build an AttackSurfaceMap."""
     base = Path(target_path)
     if base.is_file():
         py_files = [base] if base.suffix == ".py" else []
-        ts_files = [base] if base.suffix in {".ts", ".tsx", ".js"} else []
+        poly_files = [base] if base.suffix.lower() in POLYGLOT_EXTENSIONS else []
     else:
         py_files = [p for p in sorted(base.rglob("*.py")) if not _is_ignored(p)]
-        ts_files = [
+        poly_files = [
             p
             for p in sorted(base.rglob("*"))
-            if p.suffix in {".ts", ".tsx", ".js"} and not _is_ignored(p)
+            if p.is_file() and p.suffix.lower() in POLYGLOT_EXTENSIONS and not _is_ignored(p)
         ]
 
     agent_files: list[str] = []
@@ -179,7 +366,6 @@ def map_target_directory(target_path: str) -> AttackSurfaceMap:
                             system_prompts.append(node.value.value.strip())
 
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # Skip private test functions when scanning a repo
                 if node.name.startswith("test_") or (node.name.startswith("_") and node.name != "__call__"):
                     continue
                 tool = _analyze_function(node, rel_path, source_lines)
@@ -193,9 +379,9 @@ def map_target_directory(target_path: str) -> AttackSurfaceMap:
                 if "str.format" in tool.dangerous_calls:
                     trust_boundaries.append(f"LLM Prompt Context Boundary ({rel_path}:{tool.line_number})")
 
-    for ts_file in ts_files:
-        agent_files.append(ts_file.as_posix())
-        _scan_ts_js_file(ts_file, discovered_tools, trust_boundaries)
+    for poly_file in poly_files:
+        agent_files.append(poly_file.as_posix())
+        _scan_polyglot_file(poly_file, discovered_tools, system_prompts, trust_boundaries)
 
     return AttackSurfaceMap(
         target_path=target_path,
