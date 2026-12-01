@@ -61,7 +61,12 @@ def _analyze_function(func_node: ast.FunctionDef, rel_path: str, source_lines: l
                 dangerous_calls.append("f-string")
 
     end_lineno = getattr(func_node, "end_lineno", func_node.lineno)
-    func_source = "\n".join(source_lines[func_node.lineno - 1 : end_lineno])
+    # Exclude comment lines so comments like '# no allowlist' do not trigger false validation
+    code_only_lines = [
+        line.split("#", 1)[0]
+        for line in source_lines[func_node.lineno - 1 : end_lineno]
+    ]
+    func_source = "\n".join(code_only_lines)
     has_validation = any(ind.lower() in func_source.lower() for ind in VALIDATION_INDICATORS)
 
     return DiscoveredTool(
