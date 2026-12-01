@@ -17,7 +17,6 @@ st.set_page_config(
     layout="wide",
 )
 
-# Custom subtle styling for enterprise security dashboard polish
 st.markdown(
     """
     <style>
@@ -40,21 +39,17 @@ st.markdown(
         color: #cbd5e1;
         margin-bottom: 0;
     }
-    .agent-pill {
-        display: inline-block;
-        padding: 0.35rem 0.75rem;
-        margin: 0.2rem;
-        border-radius: 999px;
-        background-color: #1e293b;
-        border: 1px solid #475569;
-        color: #e2e8f0;
-        font-size: 0.85rem;
-        font-weight: 600;
-    }
-    .score-banner {
+    .score-banner-fixed {
         padding: 1.1rem 1.4rem;
         border-radius: 0.75rem;
         background: linear-gradient(90deg, rgba(239,68,68,0.12) 0%, rgba(16,185,129,0.18) 100%);
+        border: 1px solid rgba(16,185,129,0.45);
+        margin-bottom: 1rem;
+    }
+    .score-banner-clean {
+        padding: 1.1rem 1.4rem;
+        border-radius: 0.75rem;
+        background: rgba(16,185,129,0.14);
         border: 1px solid rgba(16,185,129,0.45);
         margin-bottom: 1rem;
     }
@@ -77,7 +72,7 @@ st.markdown(
 )
 
 AGENT_STAGE_META = {
-    "mapper": ("🗺️ Agent 1: Mapper Agent", "Parsing Python AST nodes, tools, and trust boundaries..."),
+    "mapper": ("🗺️ Agent 1: Mapper Agent", "Parsing AST nodes, tools, and trust boundaries..."),
     "auditor": ("⚔️ Agent 2: Auditor Agent", "Running deterministic red-team checks across 4 OWASP vectors..."),
     "patcher": ("🔧 Agent 3: Patcher Agent", "Synthesizing hardened code and unified Git remediation diffs..."),
     "verifier": ("✅ Agent 4: Verifier Agent", "Re-parsing patched AST and verifying security guard invariants..."),
@@ -106,7 +101,7 @@ with st.sidebar:
         github_url = st.text_input(
             "Public GitHub Repo URL",
             value="https://github.com/mynameisprem-pj/ShieldForge",
-            help="Clones with --depth 1 into an isolated temporary folder and scans Python agent files.",
+            help="Clones with --depth 1 into an isolated temporary folder and scans agent source files.",
         )
     elif scan_mode == "Custom Local Path / Repo Folder":
         target_path = st.text_input("Local Folder or File Path", value="fixtures/vulnerable_support_agent")
@@ -179,7 +174,7 @@ if run_clicked:
     }
 
     progress_bar = st.progress(0, text="Initializing ShieldForge LangGraph StateGraph...")
-    with st.status("🚀 Executing 5-Agent LangGraph Security Pipeline...", expanded=True) as status_box:
+    with st.status("🚀 Executing LangGraph Security Pipeline...", expanded=True) as status_box:
         step_idx = 0
         total_steps = 5
         for event in graph.stream(live_state):
@@ -191,7 +186,6 @@ if run_clicked:
                     text=f"Running {title}...",
                 )
                 st.markdown(f"**{title}** — _{desc}_")
-                # Merge state update
                 for key, val in node_update.items():
                     if key == "agent_logs":
                         live_state["agent_logs"].extend(val)
@@ -201,35 +195,36 @@ if run_clicked:
                         live_state[key] = val  # type: ignore[literal-required]
                 time.sleep(0.32)
 
-        progress_bar.progress(1.0, text="✅ All 5 LangGraph agents completed execution!")
-        status_box.update(
-            label=(
-                f"✅ Pipeline Complete — Security Posture Hardened from "
+        progress_bar.progress(1.0, text=f"✅ Executed {step_idx} LangGraph agent node(s)!")
+        if live_state["findings"]:
+            status_label = (
+                f"✅ All 5 Agents Completed — Security Posture Hardened from "
                 f"{live_state['security_score_before']}/100 to {live_state['security_score_after']}/100!"
-            ),
-            state="complete",
-            expanded=False,
-        )
+            )
+        else:
+            status_label = (
+                "✅ Scan Complete (Early Exit via LangGraph Conditional Edge) — "
+                "0 Vulnerabilities Detected (100/100)!"
+            )
+        status_box.update(label=status_label, state="complete", expanded=False)
 
     st.session_state["shieldforge_state"] = live_state
 
 
-# Show clean "Ready to Scan" landing screen before the user clicks Run
 if "shieldforge_state" not in st.session_state:
     st.info(
         "👈 **Ready for Live Scan:** Click **🚀 Run 5-Agent ShieldForge Pipeline** in the left sidebar "
         "to watch the 5 LangGraph agents map, attack, patch, verify, and explain the target AI agent live."
     )
     c1, c2, c3, c4, c5 = st.columns(5)
-    c1.markdown("**1. 🗺️ Mapper**\n\nExtracts tools, parameters, prompts & trust boundaries via Python AST.")
+    c1.markdown("**1. 🗺️ Mapper**\n\nExtracts tools, parameters, prompts & trust boundaries via AST.")
     c2.markdown("**2. ⚔️ Auditor**\n\nEvaluates Prompt Injection, Shell Agency, SQL Misuse & Egress leaks.")
-    c3.markdown("**3. 🔧 Patcher**\n\nSynthesizes drop-in hardened Python code & unified Git diffs.")
+    c3.markdown("**3. 🔧 Patcher**\n\nSynthesizes drop-in hardened code & unified Git diffs.")
     c4.markdown("**4. ✅ Verifier**\n\nRe-parses patched AST to prove security invariants hold.")
     c5.markdown("**5. 🎓 Explainer**\n\nMaps findings to OWASP LLM Top 10 (2025) lessons for students.")
     st.stop()
 
 
-# Once executed, render executive summary at top + 4 interactive deep-dive tabs
 state = st.session_state["shieldforge_state"]
 surface = state["attack_surface"]
 findings = state["findings"]
@@ -241,46 +236,77 @@ score_before = state["security_score_before"]
 score_after = state["security_score_after"]
 score_delta = score_after - score_before
 verified_count = sum(1 for v in verifications.values() if v.blocked)
+tool_count = len(surface.discovered_tools) if surface else 0
+file_count = len(surface.agent_files) if surface else 0
 
-st.markdown(
-    f"""
-    <div class="score-banner">
-        <h3 style="margin:0; color:#10b981;">
-            🛡️ Target Hardened & Verified: Security Score jumped from
-            <span style="color:#ef4444;">{score_before}/100 (CRITICAL)</span>
-            &rarr;
-            <span style="color:#10b981;">{score_after}/100 (VERIFIED SAFE)</span>
-        </h3>
-        <p style="margin:0.25rem 0 0 0; font-size:0.92rem;">
-            Target: <code>{state['target_path']}</code> &nbsp;|&nbsp;
-            {len(findings)} vulnerabilities detected &amp; patched &nbsp;|&nbsp;
-            {verified_count}/{len(findings)} remediations verified via AST control checks
-        </p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+if tool_count == 0:
+    st.warning(
+        f"⚠️ **No Python or TypeScript/JavaScript functions were discovered in `{state['target_path']}`** "
+        f"(scanned {file_count} source files). Try scanning a repository with `.py` or `.ts`/`.js` functions, "
+        f"or select the **Built-in Vulnerable Agent Fixture**."
+    )
+elif len(findings) > 0:
+    risk_tag = "CRITICAL" if score_before < 50 else "NEEDS HARDENING"
+    st.markdown(
+        f"""
+        <div class="score-banner-fixed">
+            <h3 style="margin:0; color:#10b981;">
+                🛡️ Target Hardened &amp; Verified: Security Score jumped from
+                <span style="color:#ef4444;">{score_before}/100 ({risk_tag})</span>
+                &rarr;
+                <span style="color:#10b981;">{score_after}/100 (VERIFIED SAFE)</span>
+            </h3>
+            <p style="margin:0.25rem 0 0 0; font-size:0.92rem;">
+                Target: <code>{state['target_path']}</code> &nbsp;|&nbsp;
+                {tool_count} functions scanned across {file_count} file(s) &nbsp;|&nbsp;
+                {len(findings)} vulnerabilities detected &amp; patched &nbsp;|&nbsp;
+                {verified_count}/{len(findings)} remediations verified via AST control checks
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+else:
+    st.markdown(
+        f"""
+        <div class="score-banner-clean">
+            <h3 style="margin:0; color:#10b981;">
+                ✅ Target Passed Security Audit: 100/100 (VERIFIED SAFE — 0 Vulnerabilities Detected)
+            </h3>
+            <p style="margin:0.25rem 0 0 0; font-size:0.92rem;">
+                Target: <code>{state['target_path']}</code> &nbsp;|&nbsp;
+                Scanned {tool_count} function(s) across {file_count} file(s) &nbsp;|&nbsp;
+                LangGraph conditional routing cleanly bypassed Patcher &amp; Verifier nodes.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric(
     "Initial Security Posture",
     f"{score_before}/100",
-    delta="-Critical Risk" if score_before < 50 else "Pass",
-    delta_color="inverse",
+    delta="-Critical Risk" if score_before < 50 else "Pass (Safe)",
+    delta_color="inverse" if score_before < 50 else "normal",
 )
-col2.metric("Post-Patch Verified Score", f"{score_after}/100", delta=f"+{score_delta} pts Hardened")
+col2.metric(
+    "Post-Patch Verified Score",
+    f"{score_after}/100",
+    delta=f"+{score_delta} pts Hardened" if score_delta > 0 else "100% Compliant",
+)
 col3.metric(
     "Discovered Agent Tools",
-    len(surface.discovered_tools) if surface else 0,
+    tool_count,
     f"{len(surface.trust_boundaries) if surface else 0} Trust Boundaries",
 )
 col4.metric(
     "Verified Remediations",
-    f"{verified_count}/{len(findings)}",
-    "100% AST Verified",
+    f"{verified_count}/{len(findings)}" if findings else "0 Required",
+    "100% AST Verified" if findings else "No Vulnerabilities",
 )
 
-with st.expander("📡 View Complete 5-Agent LangGraph Execution Log", expanded=False):
+with st.expander("📡 View Complete LangGraph Execution Log", expanded=False):
     for idx, log_entry in enumerate(state["agent_logs"], start=1):
         st.markdown(f"**Step {idx}.** `{log_entry}`")
 
@@ -292,17 +318,17 @@ tab_map, tab_redteam, tab_student, tab_export = st.tabs([
 ])
 
 with tab_map:
-    st.subheader("Discovered Agent Tools & Sinks (AST Analysis)")
-    if surface:
+    st.subheader(f"Discovered Agent Tools & Sinks ({tool_count} Functions Across {file_count} Files)")
+    if surface and surface.discovered_tools:
         c_left, c_right = st.columns([2, 1])
         with c_left:
             tool_rows = [
                 {
                     "Tool / Function": t.name,
-                    "Location": f"{t.file_path}:{t.line_number}",
+                    "Location": f"{Path(t.file_path).name}:{t.line_number}",
                     "Parameters": ", ".join(t.parameters) or "None",
                     "Dangerous Sinks": ", ".join(t.dangerous_calls) or "None",
-                    "Guard Detected": "✅ Yes" if t.has_validation else "❌ No",
+                    "Guard Detected": "✅ Yes" if t.has_validation else ("➖ N/A" if not t.dangerous_calls else "❌ No"),
                 }
                 for t in surface.discovered_tools
             ]
@@ -310,18 +336,23 @@ with tab_map:
 
         with c_right:
             st.markdown("#### 🚧 Trust Boundaries Crossed")
-            for tb in surface.trust_boundaries:
-                st.warning(tb)
+            if surface.trust_boundaries:
+                for tb in surface.trust_boundaries:
+                    st.warning(tb)
+            else:
+                st.success("No dangerous OS, SQL, or external egress sinks crossed.")
 
         if surface.system_prompts:
             st.markdown("#### 📜 Extracted System Prompt Template")
             for prompt in surface.system_prompts:
                 st.code(prompt, language="text")
+    else:
+        st.info("No functions discovered in the selected target.")
 
 with tab_redteam:
     st.subheader("Active Red-Team Findings, Unified Diffs & AST Verification")
     if not findings:
-        st.success("No vulnerabilities found in target agent!")
+        st.success("✅ No vulnerabilities found in target agent! All discovered functions passed static security checks.")
     for finding in findings:
         patch = patches.get(finding.vuln_id)
         ver = verifications.get(finding.vuln_id)
@@ -360,6 +391,8 @@ with tab_student:
     st.caption(
         "Designed to help student AI builders understand the root cause and defensive design pattern behind every vulnerability."
     )
+    if not findings:
+        st.info("No vulnerabilities were triggered on this target. Select the Built-in Vulnerable Agent Fixture to explore all 4 OWASP LLM Top 10 lessons.")
     for finding in findings:
         exp = explanations.get(finding.vuln_id)
         if not exp:
@@ -380,10 +413,11 @@ with tab_student:
 with tab_export:
     st.subheader("Combined Remediation Patch File")
     all_diffs = "\n\n".join(p.unified_diff for p in state["patches"])
-    st.code(all_diffs or "# No patches needed", language="diff")
-    st.download_button(
-        label="⬇️ Download shieldforge_remediation.patch",
-        data=all_diffs,
-        file_name="shieldforge_remediation.patch",
-        mime="text/x-diff",
-    )
+    st.code(all_diffs or "# No patches needed — target passed all checks.", language="diff")
+    if all_diffs:
+        st.download_button(
+            label="⬇️ Download shieldforge_remediation.patch",
+            data=all_diffs,
+            file_name="shieldforge_remediation.patch",
+            mime="text/x-diff",
+        )
