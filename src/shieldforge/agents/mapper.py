@@ -33,7 +33,7 @@ VALIDATION_INDICATORS = {
 
 def _get_call_name(node: ast.Call) -> str:
     """Resolve dotted call names like subprocess.run or urllib.request.urlopen."""
-     parts: list[str] = []
+    parts: list[str] = []
     curr: ast.AST = node.func
     while isinstance(curr, ast.Attribute):
         parts.append(curr.attr)
@@ -57,7 +57,6 @@ def _analyze_function(func_node: ast.FunctionDef, rel_path: str, source_lines: l
             elif call_name.endswith(".format"):
                 dangerous_calls.append("str.format")
         elif isinstance(child, ast.JoinedStr):
-            # Track raw f-strings inside functions that touch SQL or external requests
             if "f-string" not in dangerous_calls:
                 dangerous_calls.append("f-string")
 
@@ -98,14 +97,12 @@ def map_target_directory(target_path: str) -> AttackSurfaceMap:
             continue
 
         for node in tree.body:
-            # 1. Extract top-level prompt constants
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name) and "PROMPT" in target.id.upper():
                         if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                             system_prompts.append(node.value.value.strip())
 
-            # 2. Extract tool/helper functions
             elif isinstance(node, ast.FunctionDef):
                 tool = _analyze_function(node, rel_path, source_lines)
                 discovered_tools.append(tool)
