@@ -71,9 +71,11 @@ Developers and students are shipping autonomous AI agents at record speed—givi
 | ID | Category | OWASP Mapping | What ShieldForge Detects | Automated Remediation & Verification |
 | :--- | :--- | :--- | :--- | :--- |
 | **SF-001** | `PROMPT_INJECTION` | **LLM01:2025** Prompt Injection | Raw untrusted input interpolated directly into system prompt templates | Escapes input and wraps it in `<user_input>` tags (reduces, does not eliminate, injection risk) |
-| **SF-002** | `EXCESSIVE_AGENCY` | **LLM06:2025** Excessive Agency | Unrestricted `subprocess.run(..., shell=True)` or `os.system` in agent tools | Deny-by-default `SHIELDFORGE_ALLOWED_COMMANDS` + `shell=False` |
-| **SF-003** | `TOOL_MISUSE` | **LLM05:2025** Improper Output Handling | Dynamic f-string SQL query construction in agent database tools | Binds f-string values as `?` / `%s` query parameters |
-| **SF-004** | `DATA_EXFILTRATION` | **LLM02:2025** Sensitive Info Disclosure | Unbounded outbound webhook requests leaking runtime environment secrets | Deny-by-default HTTPS `SHIELDFORGE_ALLOWED_DOMAINS` + redacts secrets from the body |
+| **SF-002** | `EXCESSIVE_AGENCY` | **LLM06:2025** Excessive Agency | Outside data reaching a shell, `eval`/`exec`, or the choice of program to run | Deny-by-default `SHIELDFORGE_ALLOWED_COMMANDS` + `shell=False` |
+| **SF-003** | `TOOL_MISUSE` | **LLM05:2025** Improper Output Handling | Outside data placed in SQL text by f-string, concatenation, `%`, `.format`, or a raw query argument | Binds f-string values as `?` / `%s` query parameters |
+| **SF-004** | `DATA_EXFILTRATION` | **LLM02:2025** Sensitive Info Disclosure | `urllib`, `requests` or `httpx` calls whose destination the caller chooses; worse when data or secrets are sent | Deny-by-default HTTPS `SHIELDFORGE_ALLOWED_DOMAINS` + redacts secrets from the body |
+
+For Python, detection follows values from function parameters and unknown calls to dangerous sinks, one function at a time. Only an allowlist check that runs before the sink counts as a guard; words such as `validate` do not. Other languages use simpler pattern matching. A clean scan means no known issue was found, not that the code is safe.
 
 Allowlists start empty, so add the commands and hosts your agent needs after applying a patch. Run `git apply` from the repository root. Other languages are scanned but not patched.
 
@@ -122,6 +124,7 @@ ShieldForge/
 │       ├── __init__.py
 │       ├── state.py                          # Pydantic v2 models & LangGraph TypedDict state
 │       ├── graph.py                          # Compiled 5-node LangGraph StateGraph
+│       ├── detector.py                       # Data-flow detection of dangerous sinks
 │       ├── rewriter.py                       # AST-guided in-place source rewrites
 │       ├── exploit_runner.py                 # Attack replay against intercepted sinks
 │       ├── cli.py                            # Terminal CLI runner & JSON exporter

@@ -10,11 +10,11 @@ import tempfile
 from typing import Any
 
 from shieldforge.agents.auditor import SEVERITY_PENALTY
+from shieldforge.detector import analyze_function
 from shieldforge.exploit_runner import Unsupported, replay
 from shieldforge.rewriter import (
     FunctionKey,
     ManualReview,
-    dotted_name,
     find_function,
     harden,
     key_at_line,
@@ -56,38 +56,11 @@ def apply_diff(source: str, rel_path: str, diff: str) -> str:
         return target.read_bytes().decode("utf-8")
 
 
-def _remaining_sink(func: ast.AST, category: str) -> str:
-    """Catch unsafe sinks on code paths that a replay might not reach."""
-    for node in ast.walk(func):
-        if not isinstance(node, ast.Call):
-            continue
-        name = dotted_name(node.func)
-        if category == "EXCESSIVE_AGENCY" and (
-            name == "os.system"
-            or any(k.arg == "shell" and not (isinstance(k.value, ast.Constant) and not k.value.value)
-                   for k in node.keywords)
-        ):
-            return "a shell call remains"
-        if category == "TOOL_MISUSE" and name.endswith(".execute") and node.args:
-            query = node.args[0]
-            values = [query]
-            if isinstance(query, ast.Name):
-                values = [
-                    n.value for n in ast.walk(func) if isinstance(n, ast.Assign)
-                    and any(isinstance(t, ast.Name) and t.id == query.id for t in n.targets)
-                ]
-            if not values or not all(isinstance(v, ast.Constant) for v in values):
-                return "a dynamic SQL query remains"
-    return ""
-
-
 def _check_blocked(original: str, patched: str, key: FunctionKey, category: str) -> int:
     """Prove attacks work on the original, fail on the patch, and legitimate use survives."""
     try:
-        after_func = find_function(ast.parse(patched), key)
-        remaining = _remaining_sink(after_func, category)
-        if remaining:
-            raise _Rejected(remaining)
+        patched_tree = ast.parse(patched)
+        after_func = find_function(patched_tree, key)
         before = replay(original, find_function(ast.parse(original), key), category)
         after = replay(patched, after_func, category)
     except (SyntaxError, ManualReview) as exc:
@@ -100,6 +73,9 @@ def _check_blocked(original: str, patched: str, key: FunctionKey, category: str)
         raise _Rejected(f"attack still succeeds after patching: {after['succeeded'][0]!r}")
     if not after["legit"]:
         raise _Rejected("the patch breaks legitimate use of the function")
+    # The scanner must agree too: it covers code paths that a replay may not reach.
+    if any(r.category == category for r in analyze_function(patched_tree, after_func).risks):
+        raise _Rejected("the scanner still finds this vulnerability in the patched function")
     return len(before["succeeded"])
 
 

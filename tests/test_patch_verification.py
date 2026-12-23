@@ -68,7 +68,7 @@ def test_percent_placeholder_driver(tmp_path: Path) -> None:
         ("table.py", SQL.replace("{query}", 'f"SELECT * FROM {note}"')),
         ("driver.py", SQL.replace("sqlite3", "json").replace("{query}", 'f"SELECT 1 WHERE 1={note}"')),
         ("built.py", 'import subprocess\ndef push(b):\n    subprocess.run(f"git push {b}", shell=True)\n'),
-        ("argv.py", 'import subprocess\ndef version():\n    subprocess.run(["git", "--version"])\n'),
+        ("eval.py", "def calc(x):\n    return eval(x)\n"),
         ("deploy.js", 'function deploy(b) {\n  child_process.exec("git push " + b);\n}\n'),
     ],
 )
@@ -110,13 +110,18 @@ def test_verifier_rejects_plausible_but_wrong_patches(tmp_path: Path) -> None:
     finding, good = state["findings"][0], state["patches"][0]
     assert verify_patch(finding, good).blocked
     body = "    return subprocess.run(cmd, shell=True)"
-    header = "--- a/agent.py\n+++ b/agent.py\n@@ -3,2 +3,2 @@\n def go(cmd):\n-" + body + "\n+"
+    header = "--- a/agent.py\n+++ b/agent.py\n@@ -3,2 +3,{count} @@\n def go(cmd):\n-" + body + "\n+"
     for replacement, reason in [
-        (body + "  # ALLOWED_COMMANDS shell=False", "shell call remains"),
+        (body + "  # ALLOWED_COMMANDS shell=False", "still succeeds"),
+        (
+            "    if cmd == 'uptime':\n+        return subprocess.run(['uptime'], shell=False)\n"
+            "+    if len(cmd) == 999:\n+        subprocess.run(cmd, shell=True)",
+            "scanner still finds",
+        ),
         ("    return subprocess.run(['sh', '-c', cmd], shell=False)", "still succeeds"),
         ("    raise ValueError('no')", "breaks legitimate use"),
     ]:
-        bad = good.model_copy(update={"unified_diff": f"{header}{replacement}\n"})
+        bad = good.model_copy(update={"unified_diff": f"{header.format(count=2 + replacement.count(chr(10)))}{replacement}\n"})
         result = verify_patch(finding, bad)
         assert not result.blocked and reason in result.verification_note
     broken = good.model_copy(update={"unified_diff": "--- a/agent.py\n+++ b/agent.py\n@@ junk"})

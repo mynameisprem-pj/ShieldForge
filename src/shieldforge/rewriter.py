@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import string
 
+from shieldforge.detector import HTTP_VERBS, dotted_name
+
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 FunctionKey = tuple[str, int]
 Edit = tuple[int, int, str]
@@ -25,17 +27,6 @@ FORMAT_DRIVERS = {"psycopg", "psycopg2", "pymysql", "MySQLdb", "mysql"}
 
 class ManualReview(Exception):
     """The function cannot be fixed automatically without guessing."""
-
-
-def dotted_name(node: ast.AST) -> str:
-    """Resolve ``a.b.c`` expressions; returns '' for anything else."""
-    parts: list[str] = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    if not isinstance(node, ast.Name):
-        return ""
-    return ".".join(reversed([*parts, node.id]))
 
 
 def iter_functions(tree: ast.Module) -> list[tuple[FunctionKey, FunctionNode]]:
@@ -224,7 +215,11 @@ class _Rewriter:
 
     # -- fixes ----------------------------------------------------------
     def fix_shell(self) -> None:
-        calls = self.calls("subprocess.run", "subprocess.Popen", "os.system")
+        if self.calls("eval", "exec"):
+            raise ManualReview("eval/exec has no drop-in safe replacement; parse the input or use a fixed set of operations")
+        calls = self.calls(
+            "os.system", *(f"subprocess.{n}" for n in ("run", "Popen", "call", "check_call", "check_output"))
+        )
         commands: set[str] = set()
         for call in calls:
             is_system = dotted_name(call.func) == "os.system"
@@ -315,7 +310,11 @@ class _Rewriter:
 
     def fix_sql(self) -> None:
         fixed = 0
-        for call in self.calls("cursor.execute"):
+        calls = [
+            n for n in self.nodes
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "execute"
+        ]
+        for call in calls:
             if not call.args:
                 raise ManualReview("execute call has no positional query")
             query = call.args[0]
@@ -361,7 +360,7 @@ class _Rewriter:
                 self.replace(call.args[0], f"{call.args[0].id}, {bound}")
             fixed += 1
         if not fixed:
-            raise ManualReview("no f-string reaches cursor.execute in a form that can be parameterized")
+            raise ManualReview("no f-string reaches execute() in a form that can be parameterized")
 
     def _template(self, node: ast.AST) -> str:
         if isinstance(node, ast.Name):
@@ -453,7 +452,8 @@ class _Rewriter:
             t.id for n in self.nodes if isinstance(n, ast.Assign) and id(n.value) in requests
             for t in n.targets if isinstance(t, ast.Name)
         }
-        for call in self.calls("urllib.request.Request", "urllib.request.urlopen"):
+        sinks = ["urllib.request.Request", "urllib.request.urlopen", *(f"requests.{v}" for v in sorted(HTTP_VERBS))]
+        for call in self.calls(*sinks):
             url = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "url"), None)
             if id(url) in requests or (isinstance(url, ast.Name) and url.id in request_vars):
                 continue

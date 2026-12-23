@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from shieldforge.detector import analyze_function
 from shieldforge.state import AttackSurfaceMap, DiscoveredTool, ShieldForgeState
 
 IGNORED_DIRS = {
@@ -43,26 +44,16 @@ POLYGLOT_EXTENSIONS = {
     ".sh",
 }
 
-DANGEROUS_SINKS = {
-    "subprocess.run",
-    "subprocess.Popen",
-    "os.system",
-    "eval",
-    "exec",
-    "cursor.execute",
-    "urllib.request.urlopen",
-    "urllib.request.Request",
-    "os.environ.get",
-}
+# In other languages only an actual membership test on an allowlist counts as a guard, not a mere word.
+POLYGLOT_GUARD = re.compile(
+    r"\b\w*(?:allow|whitelist)\w*\s*\.\s*(?:includes|has|contains\w*|indexOf)\s*\(", re.IGNORECASE
+)
 
-VALIDATION_INDICATORS = {
-    "allowlist",
-    "whitelist",
-    "validate",
-    "sanitize",
-    "shlex.quote",
-    "ALLOWED_DOMAINS",
-    "ALLOWED_COMMANDS",
+SINK_BOUNDARIES = {
+    "EXCESSIVE_AGENCY": "Host OS Shell Boundary",
+    "TOOL_MISUSE": "Database Query Boundary",
+    "DATA_EXFILTRATION": "External Network Egress Boundary",
+    "PROMPT_INJECTION": "LLM Prompt Context Boundary",
 }
 
 # Universal function signature patterns across TS/JS (including arrow functions), Rust, Go, C/C++, Java, Ruby, PHP
@@ -91,56 +82,27 @@ def _is_ignored(path: Path) -> bool:
     return any(part in IGNORED_DIRS for part in path.parts)
 
 
-def _get_call_name(node: ast.Call) -> str:
-    """Resolve dotted call names like subprocess.run or urllib.request.urlopen."""
-    parts: list[str] = []
-    curr: ast.AST = node.func
-    while isinstance(curr, ast.Attribute):
-        parts.append(curr.attr)
-        curr = curr.value
-    if isinstance(curr, ast.Name):
-        parts.append(curr.id)
-    return ".".join(reversed(parts))
-
-
 def _analyze_function(
-    func_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    rel_path: str,
-    source_lines: list[str],
-) -> DiscoveredTool:
-    """Extract tool metadata, dangerous calls, and validation status from a Python function."""
-    params = [arg.arg for arg in func_node.args.args if arg.arg != "self"]
+    tree: ast.Module, func_node: ast.FunctionDef | ast.AsyncFunctionDef, rel_path: str
+) -> tuple[DiscoveredTool, list[str]]:
+    """Extract tool metadata, risks, and crossed trust boundaries from a Python function."""
+    analysis = analyze_function(tree, func_node)
+    args = func_node.args
     doc = ast.get_docstring(func_node) or f"Python Function {func_node.name}"
-
-    dangerous_calls: list[str] = []
-    for child in ast.walk(func_node):
-        if isinstance(child, ast.Call):
-            call_name = _get_call_name(child)
-            if call_name in DANGEROUS_SINKS:
-                dangerous_calls.append(call_name)
-            elif call_name.endswith(".format"):
-                dangerous_calls.append("str.format")
-        elif isinstance(child, ast.JoinedStr):
-            if "f-string" not in dangerous_calls:
-                dangerous_calls.append("f-string")
-
-    end_lineno = getattr(func_node, "end_lineno", func_node.lineno)
-    code_only_lines = [
-        line.split("#", 1)[0]
-        for line in source_lines[func_node.lineno - 1 : end_lineno]
-    ]
-    func_source = "\n".join(code_only_lines)
-    has_validation = any(ind.lower() in func_source.lower() for ind in VALIDATION_INDICATORS)
-
-    return DiscoveredTool(
+    tool = DiscoveredTool(
         name=func_node.name,
         file_path=rel_path,
         line_number=func_node.lineno,
         description=doc.strip(),
-        parameters=params,
-        dangerous_calls=sorted(set(dangerous_calls)),
-        has_validation=has_validation,
+        parameters=[a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs] if a.arg != "self"],
+        dangerous_calls=sorted({name for _, name in analysis.sinks}),
+        has_validation=analysis.guarded and not analysis.risks,
+        risks=analysis.risks,
     )
+    boundaries = [
+        f"{SINK_BOUNDARIES[category]} ({rel_path}:{func_node.lineno})" for category, _ in analysis.sinks
+    ]
+    return tool, boundaries
 
 
 def _detect_polyglot_sinks(window: str, rel_path: str, line_no: int, trust_boundaries: list[str]) -> list[str]:
@@ -294,7 +256,7 @@ def _scan_polyglot_file(
             window = "\n".join(lines[idx - 1 : min(len(lines), idx + 25)])
             sinks = _detect_polyglot_sinks(window, rel_path, idx, trust_boundaries)
             clean_window = "\n".join(re.sub(r"(//|#).*$", "", ln) for ln in window.splitlines())
-            has_val = any(ind.lower() in clean_window.lower() for ind in VALIDATION_INDICATORS)
+            has_val = bool(POLYGLOT_GUARD.search(clean_window))
 
             discovered_tools.append(
                 DiscoveredTool(
@@ -351,7 +313,6 @@ def map_target_directory(target_path: str) -> AttackSurfaceMap:
         rel_path = py_file.as_posix()
         agent_files.append(rel_path)
         source = py_file.read_text(encoding="utf-8", errors="ignore")
-        source_lines = source.splitlines()
 
         try:
             tree = ast.parse(source, filename=rel_path)
@@ -366,18 +327,11 @@ def map_target_directory(target_path: str) -> AttackSurfaceMap:
                             system_prompts.append(node.value.value.strip())
 
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if node.name.startswith("test_") or (node.name.startswith("_") and node.name != "__call__"):
+                if node.name.startswith("test_"):
                     continue
-                tool = _analyze_function(node, rel_path, source_lines)
+                tool, boundaries = _analyze_function(tree, node, rel_path)
                 discovered_tools.append(tool)
-                if any(sink in tool.dangerous_calls for sink in ("subprocess.run", "os.system")):
-                    trust_boundaries.append(f"Host OS Shell Boundary ({rel_path}:{tool.line_number})")
-                if "cursor.execute" in tool.dangerous_calls:
-                    trust_boundaries.append(f"SQLite Database Boundary ({rel_path}:{tool.line_number})")
-                if any("urllib" in sink for sink in tool.dangerous_calls):
-                    trust_boundaries.append(f"External Network Egress Boundary ({rel_path}:{tool.line_number})")
-                if "str.format" in tool.dangerous_calls:
-                    trust_boundaries.append(f"LLM Prompt Context Boundary ({rel_path}:{tool.line_number})")
+                trust_boundaries.extend(boundaries)
 
     for poly_file in poly_files:
         agent_files.append(poly_file.as_posix())

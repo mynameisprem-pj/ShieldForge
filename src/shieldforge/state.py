@@ -16,6 +16,16 @@ CategoryType = Literal[
 ]
 
 
+class Risk(BaseModel):
+    """A dangerous sink that untrusted data can reach."""
+
+    category: CategoryType
+    severity: SeverityType
+    title: str
+    impact: str
+    sink_line: int
+
+
 class DiscoveredTool(BaseModel):
     """Represents an executable tool or function exposed to an AI agent."""
 
@@ -26,6 +36,7 @@ class DiscoveredTool(BaseModel):
     parameters: list[str] = Field(default_factory=list)
     dangerous_calls: list[str] = Field(default_factory=list)
     has_validation: bool = False
+    risks: list[Risk] | None = None  # None: language without data-flow analysis
 
 
 class AttackSurfaceMap(BaseModel):
