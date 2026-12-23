@@ -57,6 +57,7 @@ class RemediationPatch(BaseModel):
 
     vuln_id: str
     file_path: str
+    status: Literal["PATCHED", "MANUAL_REVIEW"]
     explanation: str
     original_code: str
     patched_code: str
@@ -90,6 +91,7 @@ class ShieldForgeState(TypedDict):
     findings: list[VulnerabilityFinding]
     patches: list[RemediationPatch]
     verifications: list[VerificationResult]
+    combined_patch: str
     explanations: list[StudentExplanation]
     security_score_before: int
     security_score_after: int
