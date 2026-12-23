@@ -224,3 +224,16 @@ def test_claude_failures_are_contained(status: int, body: dict, error: type) -> 
     propose = claude_proposer(_claude(lambda request: httpx2.Response(status, json=body)))
     with pytest.raises(error):
         propose("prompt")
+
+
+def test_demo_agent_needs_the_model_and_every_finding_is_provable() -> None:
+    prompts: list[str] = []
+
+    def propose(prompt: str) -> FunctionEdit:
+        prompts.append(prompt)
+        raise ManualReview("scripted refusal")
+
+    state = run_shieldforge("fixtures/llm_patcher_demo", propose)
+    assert len(state["findings"]) == 4
+    assert not any(v.blocked for v in state["verifications"])
+    assert len(prompts) == 4 * MAX_ATTEMPTS

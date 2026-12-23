@@ -108,7 +108,7 @@ shieldforge fixtures/vulnerable_support_agent --json
 ```bash
 pip install -e ".[llm]"
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-shieldforge path/to/agent --llm
+shieldforge fixtures/llm_patcher_demo --llm   # four flaws the rules cannot fix
 ```
 Off by default. When on, the affected functions and their file's import lines are sent to the Claude API, so do not use it on code you may not share. A model's fix is exported only if it passes the same attack replay as every other patch and a legitimate call still has the same effect. Each scan covers at most 10 findings.
 
