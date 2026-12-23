@@ -8,6 +8,7 @@ import tempfile
 import time
 import streamlit as st
 
+from shieldforge.agents.llm_patcher import LLMUnavailable, claude_proposer
 from shieldforge.graph import build_shieldforge_graph
 from shieldforge.state import ShieldForgeState
 
@@ -76,6 +77,7 @@ AGENT_STAGE_META = {
     "auditor": ("⚔️ Agent 2: Auditor Agent", "Running deterministic red-team checks across 4 OWASP vectors..."),
     "patcher": ("🔧 Agent 3: Patcher Agent", "Synthesizing hardened code and unified Git remediation diffs..."),
     "verifier": ("✅ Agent 4: Verifier Agent", "Applying diffs to a copy and replaying attacks before and after..."),
+    "llm_patcher": ("🧠 LLM Patcher Agent", "Asking Claude for fixes, using the verifier's feedback..."),
     "explainer": ("🎓 Agent 5: Explainer Agent", "Building OWASP LLM Top 10 (2025) student academy cards..."),
 }
 
@@ -109,6 +111,11 @@ with st.sidebar:
         default_snippet = Path("fixtures/vulnerable_support_agent/agent.py").read_text(encoding="utf-8")
         pasted_code = st.text_area("Paste Agent Python Code", value=default_snippet, height=250)
 
+    use_llm = st.checkbox(
+        "🧠 Let Claude propose fixes for unresolved findings",
+        help="Sends the affected functions to the Claude API. Needs API credentials and costs tokens. "
+        "Every proposal must still pass attack replay.",
+    )
     run_clicked = st.button("🚀 Run 5-Agent ShieldForge Pipeline", type="primary", use_container_width=True)
 
     if "shieldforge_state" in st.session_state:
@@ -160,7 +167,13 @@ def _resolve_target_path() -> str:
 
 if run_clicked:
     resolved_target = _resolve_target_path()
-    graph = build_shieldforge_graph()
+    propose = None
+    if use_llm:
+        try:
+            propose = claude_proposer()
+        except LLMUnavailable as exc:
+            st.warning(f"LLM patching is unavailable: {exc}")
+    graph = build_shieldforge_graph(propose)
     live_state: ShieldForgeState = {
         "target_path": resolved_target,
         "attack_surface": None,
@@ -168,6 +181,7 @@ if run_clicked:
         "patches": [],
         "verifications": [],
         "combined_patch": "",
+        "llm_attempts": 0,
         "explanations": [],
         "security_score_before": 100,
         "security_score_after": 100,
@@ -199,7 +213,7 @@ if run_clicked:
         progress_bar.progress(1.0, text=f"✅ Executed {step_idx} LangGraph agent node(s)!")
         if live_state["findings"]:
             status_label = (
-                f"✅ All 5 Agents Completed — Security score "
+                f"✅ Pipeline Completed — Security score "
                 f"{live_state['security_score_before']}/100 to {live_state['security_score_after']}/100 after proven patches"
             )
         else:
@@ -376,7 +390,8 @@ with tab_redteam:
                 st.markdown("**❌ Vulnerable Agent Code**")
                 st.code(finding.vulnerable_snippet, language="python")
             with code_col2:
-                st.markdown("**✅ Hardened Code (Patcher Agent)**")
+                author = "Claude" if patch and patch.origin == "LLM" else "Patcher Agent"
+                st.markdown(f"**{'✅ Hardened' if ver and ver.blocked else '⚠️ Unproven'} Code ({author})**")
                 if patch and patch.patched_code:
                     st.code(patch.patched_code, language="python")
                 elif patch:
@@ -384,7 +399,9 @@ with tab_redteam:
 
             if patch and patch.unified_diff:
                 st.caption(patch.explanation)
-                with st.expander("View Standard Unified Git Diff (`git apply` ready)"):
+                with st.expander(
+                    "View Unified Git Diff" if ver and ver.blocked else "View unproven diff (do not apply without review)"
+                ):
                     st.code(patch.unified_diff, language="diff")
             if ver:
                 st.info(f"**Verifier Agent:** {ver.verification_note}")

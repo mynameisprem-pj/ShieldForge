@@ -30,6 +30,7 @@ def test_auditor_langgraph_node_updates_state() -> None:
         "patches": [],
         "verifications": [],
         "combined_patch": "",
+        "llm_attempts": 0,
         "explanations": [],
         "security_score_before": 100,
         "security_score_after": 100,

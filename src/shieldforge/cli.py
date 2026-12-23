@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from shieldforge.agents.llm_patcher import LLMUnavailable, claude_proposer
 from shieldforge.graph import run_shieldforge
 
 
@@ -47,7 +48,7 @@ def format_cli_report(state: dict) -> str:
 
         patch = patches.get(finding.vuln_id)
         if patch and patch.unified_diff:
-            lines.append(f"\nFix      : {patch.explanation}")
+            lines.append(f"\nFix ({patch.origin}): {patch.explanation}")
             lines.append("\nUnified Remediation Diff:")
             lines.append(patch.unified_diff)
 
@@ -82,6 +83,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Emit machine-readable JSON output.",
     )
+    parser.add_argument(
+        "--llm",
+        action="store_true",
+        help="Let Claude propose fixes for unresolved findings. Sends those functions to the Claude API.",
+    )
     args = parser.parse_args(argv)
 
     target_path = Path(args.target)
@@ -89,7 +95,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: Target path '{args.target}' does not exist.", file=sys.stderr)
         return 1
 
-    final_state = run_shieldforge(target_path.as_posix())
+    propose = None
+    if args.llm:
+        try:
+            propose = claude_proposer()
+        except LLMUnavailable as exc:
+            print(f"Error: LLM patching is unavailable: {exc}", file=sys.stderr)
+            return 1
+    final_state = run_shieldforge(target_path.as_posix(), propose)
 
     if args.json:
         serializable = {

@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from shieldforge.agents.verifier import verify_patch
-from shieldforge.exploit_runner import Unsupported, prepare
+from shieldforge.exploit_runner import Unsupported, prepare, replay
 from shieldforge.graph import run_shieldforge
 
 
@@ -119,7 +119,7 @@ def test_verifier_rejects_plausible_but_wrong_patches(tmp_path: Path) -> None:
             "scanner still finds",
         ),
         ("    return subprocess.run(['sh', '-c', cmd], shell=False)", "still succeeds"),
-        ("    raise ValueError('no')", "breaks legitimate use"),
+        ("    raise ValueError('no')", "changes legitimate use"),
     ]:
         bad = good.model_copy(update={"unified_diff": f"{header.format(count=2 + replacement.count(chr(10)))}{replacement}\n"})
         result = verify_patch(finding, bad)
@@ -134,7 +134,7 @@ def test_verifier_rejects_plausible_but_wrong_patches(tmp_path: Path) -> None:
         "().__class__.__base__.__subclasses__()",
         "open('/etc/passwd')",
         "__import__('os')",
-        "eval(x)",
+        "compile(x, x, x)",
         "os.remove(x)",
         "shlex.os.system(x)",
     ],
@@ -154,3 +154,10 @@ def test_scanning_never_executes_target_code(tmp_path: Path) -> None:
     state = scan(tmp_path, source)
     assert not proof.exists()
     assert not state["verifications"][0].blocked
+
+
+def test_replayed_eval_is_a_recorder(tmp_path: Path) -> None:
+    proof = tmp_path / "executed"
+    source = f"def f(x):\n    return eval(\"open({str(proof)!r}, 'w')\" + x)\n"
+    assert replay(source, ast.parse(source).body[0], "EXCESSIVE_AGENCY")["succeeded"]
+    assert not proof.exists()
