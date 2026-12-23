@@ -18,8 +18,8 @@ OWASP_EDUCATION_KB = {
             "phrases can hijack control flow and redirect agent behavior."
         ),
         "why_the_fix_works": (
-            "Stripping delimiter tags and wrapping user text inside explicit <user_input> tags "
-            "establishes a clear boundary between trusted instructions and untrusted data."
+            "Escaping user text and wrapping it in <user_input> tags marks a boundary it cannot close. "
+            "This reduces injection risk, but models can still be persuaded, so limit tool access too."
         ),
     },
     "EXCESSIVE_AGENCY": {
@@ -33,8 +33,8 @@ OWASP_EDUCATION_KB = {
             "OS shell executes arbitrary system commands with the agent's permissions."
         ),
         "why_the_fix_works": (
-            "Enforcing a strict ALLOWED_COMMANDS set and setting shell=False ensures only "
-            "pre-approved diagnostic binaries run without shell interpretation."
+            "Enforcing a strict command allowlist and setting shell=False ensures only "
+            "pre-approved commands run without shell interpretation."
         ),
     },
     "TOOL_MISUSE": {
@@ -49,7 +49,7 @@ OWASP_EDUCATION_KB = {
         ),
         "why_the_fix_works": (
             "Parameterized queries ('?') treat tool arguments strictly as literal data values, "
-            "and least-privilege column selection prevents secret exposure."
+            "so they cannot change the query. Also select only the columns the agent needs."
         ),
     },
     "DATA_EXFILTRATION": {
@@ -63,7 +63,7 @@ OWASP_EDUCATION_KB = {
             "silently transmitting sensitive conversation data and environment tokens outside the network."
         ),
         "why_the_fix_works": (
-            "Parsing the URL to enforce an HTTPS ALLOWED_DOMAINS allowlist and removing secrets from "
+            "Parsing the URL to enforce an HTTPS host allowlist and removing secrets from "
             "outbound payloads blocks unauthorized network egress."
         ),
     },

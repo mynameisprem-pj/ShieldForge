@@ -19,7 +19,7 @@ def format_cli_report(state: dict) -> str:
     lines.append(f"Target Path           : {state['target_path']}")
     lines.append(
         f"Security Posture Score: {state['security_score_before']}/100  --->  "
-        f"{state['security_score_after']}/100 (Hardened & Verified)"
+        f"{state['security_score_after']}/100 (after proven patches)"
     )
     lines.append("-" * 72)
     lines.append("LangGraph Agent Execution Trace:")
@@ -33,7 +33,7 @@ def format_cli_report(state: dict) -> str:
 
     if not findings:
         lines.append("-" * 72)
-        lines.append("✅ No vulnerabilities detected. Target agent passes all checks.")
+        lines.append("✅ No known issues found by the current checks.")
         lines.append("=" * 72)
         return "\n".join(lines)
 
@@ -46,13 +46,14 @@ def format_cli_report(state: dict) -> str:
         lines.append(f"Impact   : {finding.simulated_impact}")
 
         patch = patches.get(finding.vuln_id)
-        if patch:
+        if patch and patch.unified_diff:
+            lines.append(f"\nFix      : {patch.explanation}")
             lines.append("\nUnified Remediation Diff:")
             lines.append(patch.unified_diff)
 
         verification = verifications.get(finding.vuln_id)
         if verification:
-            status = "PASSED (Attack Blocked)" if verification.blocked else "FAILED"
+            status = "PASSED (Attack Blocked)" if verification.blocked else "NOT FIXED"
             lines.append(f"\nVerifier : {status} — {verification.verification_note}")
 
         explanation = explanations.get(finding.vuln_id)
@@ -98,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
             "findings": [f.model_dump() for f in final_state["findings"]],
             "patches": [p.model_dump() for p in final_state["patches"]],
             "verifications": [v.model_dump() for v in final_state["verifications"]],
+            "combined_patch": final_state["combined_patch"],
             "explanations": [e.model_dump() for e in final_state["explanations"]],
             "agent_logs": final_state["agent_logs"],
         }

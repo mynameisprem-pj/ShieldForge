@@ -75,6 +75,7 @@ def test_polyglot_scanner_handles_typescript_rust_and_c(tmp_path: Path) -> None:
     assert len(surface.agent_files) == 3
     discovered_names = {t.name for t in surface.discovered_tools}
     assert {"leakWebhook", "run_diag", "execute_host"}.issubset(discovered_names)
-    # Should detect vulnerabilities across TS, Rust, and C and harden score to 100
+    # Detected across TS, Rust, and C, but only Python can be patched, so the score must not improve
     assert len(final_state["findings"]) >= 3
-    assert final_state["security_score_after"] == 100
+    assert all(p.status == "MANUAL_REVIEW" for p in final_state["patches"])
+    assert final_state["security_score_after"] == final_state["security_score_before"]

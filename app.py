@@ -64,7 +64,7 @@ st.markdown(
         <div class="hero-title">🛡️ ShieldForge — Autonomous Multi-Agent AI Security Command Center</div>
         <p class="hero-sub">
             Local-first <b>LangGraph</b> pipeline that discovers attack surfaces, audits OWASP LLM risks,
-            synthesizes unified Git diffs, verifies AST controls, and teaches defensive design to students.
+            rewrites vulnerable functions, replays attacks to prove each fix, and teaches defensive design to students.
         </p>
     </div>
     """,
@@ -75,7 +75,7 @@ AGENT_STAGE_META = {
     "mapper": ("🗺️ Agent 1: Mapper Agent", "Parsing AST nodes, tools, and trust boundaries..."),
     "auditor": ("⚔️ Agent 2: Auditor Agent", "Running deterministic red-team checks across 4 OWASP vectors..."),
     "patcher": ("🔧 Agent 3: Patcher Agent", "Synthesizing hardened code and unified Git remediation diffs..."),
-    "verifier": ("✅ Agent 4: Verifier Agent", "Re-parsing patched AST and verifying security guard invariants..."),
+    "verifier": ("✅ Agent 4: Verifier Agent", "Applying diffs to a copy and replaying attacks before and after..."),
     "explainer": ("🎓 Agent 5: Explainer Agent", "Building OWASP LLM Top 10 (2025) student academy cards..."),
 }
 
@@ -122,7 +122,7 @@ with st.sidebar:
         "1. **Mapper Agent** (AST Attack Surface)\n"
         "2. **Auditor Agent** (Red-Team Evaluation)\n"
         "3. **Patcher Agent** (Unified Diff Generation)\n"
-        "4. **Verifier Agent** (AST Control Verification)\n"
+        "4. **Verifier Agent** (Attack Replay Verification)\n"
         "5. **Explainer Agent** (Student OWASP Guide)"
     )
 
@@ -167,6 +167,7 @@ if run_clicked:
         "findings": [],
         "patches": [],
         "verifications": [],
+        "combined_patch": "",
         "explanations": [],
         "security_score_before": 100,
         "security_score_after": 100,
@@ -198,13 +199,13 @@ if run_clicked:
         progress_bar.progress(1.0, text=f"✅ Executed {step_idx} LangGraph agent node(s)!")
         if live_state["findings"]:
             status_label = (
-                f"✅ All 5 Agents Completed — Security Posture Hardened from "
-                f"{live_state['security_score_before']}/100 to {live_state['security_score_after']}/100!"
+                f"✅ All 5 Agents Completed — Security score "
+                f"{live_state['security_score_before']}/100 to {live_state['security_score_after']}/100 after proven patches"
             )
         else:
             status_label = (
                 "✅ Scan Complete (Early Exit via LangGraph Conditional Edge) — "
-                "0 Vulnerabilities Detected (100/100)!"
+                "no known issues found"
             )
         status_box.update(label=status_label, state="complete", expanded=False)
 
@@ -219,8 +220,8 @@ if "shieldforge_state" not in st.session_state:
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.markdown("**1. 🗺️ Mapper**\n\nExtracts tools, parameters, prompts & trust boundaries via AST.")
     c2.markdown("**2. ⚔️ Auditor**\n\nEvaluates Prompt Injection, Shell Agency, SQL Misuse & Egress leaks.")
-    c3.markdown("**3. 🔧 Patcher**\n\nSynthesizes drop-in hardened code & unified Git diffs.")
-    c4.markdown("**4. ✅ Verifier**\n\nRe-parses patched AST to prove security invariants hold.")
+    c3.markdown("**3. 🔧 Patcher**\n\nRewrites your own Python functions, or flags them for manual review.")
+    c4.markdown("**4. ✅ Verifier**\n\nApplies each diff to a copy and replays attacks before and after.")
     c5.markdown("**5. 🎓 Explainer**\n\nMaps findings to OWASP LLM Top 10 (2025) lessons for students.")
     st.stop()
 
@@ -251,16 +252,15 @@ elif len(findings) > 0:
         f"""
         <div class="score-banner-fixed">
             <h3 style="margin:0; color:#10b981;">
-                🛡️ Target Hardened &amp; Verified: Security Score jumped from
+                🛡️ Security score with proven patches applied:
                 <span style="color:#ef4444;">{score_before}/100 ({risk_tag})</span>
                 &rarr;
-                <span style="color:#10b981;">{score_after}/100 (VERIFIED SAFE)</span>
+                <span style="color:#10b981;">{score_after}/100 ({verified_count} of {len(findings)} findings proven fixed)</span>
             </h3>
             <p style="margin:0.25rem 0 0 0; font-size:0.92rem;">
                 Target: <code>{state['target_path']}</code> &nbsp;|&nbsp;
                 {tool_count} functions scanned across {file_count} file(s) &nbsp;|&nbsp;
-                {len(findings)} vulnerabilities detected &amp; patched &nbsp;|&nbsp;
-                {verified_count}/{len(findings)} remediations verified via AST control checks
+                {len(findings) - verified_count} finding(s) still need manual review
             </p>
         </div>
         """,
@@ -271,7 +271,7 @@ else:
         f"""
         <div class="score-banner-clean">
             <h3 style="margin:0; color:#10b981;">
-                ✅ Target Passed Security Audit: 100/100 (VERIFIED SAFE — 0 Vulnerabilities Detected)
+                ✅ No known issues found by the current checks
             </h3>
             <p style="margin:0.25rem 0 0 0; font-size:0.92rem;">
                 Target: <code>{state['target_path']}</code> &nbsp;|&nbsp;
@@ -293,7 +293,7 @@ col1.metric(
 col2.metric(
     "Post-Patch Verified Score",
     f"{score_after}/100",
-    delta=f"+{score_delta} pts Hardened" if score_delta > 0 else "100% Compliant",
+    delta=f"+{score_delta} pts" if score_delta > 0 else "No change",
 )
 col3.metric(
     "Discovered Agent Tools",
@@ -303,7 +303,7 @@ col3.metric(
 col4.metric(
     "Verified Remediations",
     f"{verified_count}/{len(findings)}" if findings else "0 Required",
-    "100% AST Verified" if findings else "No Vulnerabilities",
+    "Proven by attack replay" if findings else "No known issues",
 )
 
 with st.expander("📡 View Complete LangGraph Execution Log", expanded=False):
@@ -350,7 +350,7 @@ with tab_map:
         st.info("No functions discovered in the selected target.")
 
 with tab_redteam:
-    st.subheader("Active Red-Team Findings, Unified Diffs & AST Verification")
+    st.subheader("Active Red-Team Findings, Unified Diffs & Attack Replay")
     if not findings:
         st.success("✅ No vulnerabilities found in target agent! All discovered functions passed static security checks.")
     for finding in findings:
@@ -366,7 +366,7 @@ with tab_redteam:
             if ver and ver.blocked:
                 h_col2.success("✅ Patch Verified (Attack Blocked)")
             else:
-                h_col2.error("❌ Verification Failed")
+                h_col2.error("❌ Not Fixed — Review Needed")
 
             st.markdown(f"**Simulated Red-Team Check:** `{finding.attack_payload}`")
             st.markdown(f"**Blast Radius / Impact:** {finding.simulated_impact}")
@@ -377,14 +377,17 @@ with tab_redteam:
                 st.code(finding.vulnerable_snippet, language="python")
             with code_col2:
                 st.markdown("**✅ Hardened Code (Patcher Agent)**")
-                if patch:
+                if patch and patch.patched_code:
                     st.code(patch.patched_code, language="python")
+                elif patch:
+                    st.warning(patch.explanation)
 
-            if patch:
+            if patch and patch.unified_diff:
+                st.caption(patch.explanation)
                 with st.expander("View Standard Unified Git Diff (`git apply` ready)"):
                     st.code(patch.unified_diff, language="diff")
             if ver:
-                st.info(f"**Verifier Agent Proof:** {ver.verification_note}")
+                st.info(f"**Verifier Agent:** {ver.verification_note}")
 
 with tab_student:
     st.subheader("🎓 Student Security Academy — OWASP LLM Top 10 (2025) Breakdown")
@@ -412,8 +415,9 @@ with tab_student:
 
 with tab_export:
     st.subheader("Combined Remediation Patch File")
-    all_diffs = "\n\n".join(p.unified_diff for p in state["patches"])
-    st.code(all_diffs or "# No patches needed — target passed all checks.", language="diff")
+    st.caption("Contains only fixes proven by attack replay. Run `git apply` from the repository root.")
+    all_diffs = state["combined_patch"]
+    st.code(all_diffs or "# No proven patches for this target.", language="diff")
     if all_diffs:
         st.download_button(
             label="⬇️ Download shieldforge_remediation.patch",

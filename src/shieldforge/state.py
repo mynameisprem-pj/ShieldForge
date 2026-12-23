@@ -16,6 +16,16 @@ CategoryType = Literal[
 ]
 
 
+class Risk(BaseModel):
+    """A dangerous sink that untrusted data can reach."""
+
+    category: CategoryType
+    severity: SeverityType
+    title: str
+    impact: str
+    sink_line: int
+
+
 class DiscoveredTool(BaseModel):
     """Represents an executable tool or function exposed to an AI agent."""
 
@@ -26,6 +36,7 @@ class DiscoveredTool(BaseModel):
     parameters: list[str] = Field(default_factory=list)
     dangerous_calls: list[str] = Field(default_factory=list)
     has_validation: bool = False
+    risks: list[Risk] | None = None  # None: language without data-flow analysis
 
 
 class AttackSurfaceMap(BaseModel):
@@ -57,6 +68,7 @@ class RemediationPatch(BaseModel):
 
     vuln_id: str
     file_path: str
+    status: Literal["PATCHED", "MANUAL_REVIEW"]
     explanation: str
     original_code: str
     patched_code: str
@@ -90,6 +102,7 @@ class ShieldForgeState(TypedDict):
     findings: list[VulnerabilityFinding]
     patches: list[RemediationPatch]
     verifications: list[VerificationResult]
+    combined_patch: str
     explanations: list[StudentExplanation]
     security_score_before: int
     security_score_after: int

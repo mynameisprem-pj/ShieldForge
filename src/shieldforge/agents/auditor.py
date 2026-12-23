@@ -25,7 +25,7 @@ def _extract_snippet(file_path: str, line_number: int, window: int = 5) -> str:
     path = Path(file_path)
     if not path.exists():
         return ""
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
     start = max(0, line_number - 1)
     end = min(len(lines), start + window)
     return "\n".join(lines[start:end]).strip()
@@ -34,17 +34,35 @@ def _extract_snippet(file_path: str, line_number: int, window: int = 5) -> str:
 def _evaluate_tool(tool: DiscoveredTool, index: int) -> list[VulnerabilityFinding]:
     """Check a discovered tool for missing security controls across the 4 risk categories."""
     findings: list[VulnerabilityFinding] = []
+    snippet = _extract_snippet(tool.file_path, tool.line_number)
+    if tool.risks is not None:
+        return [
+            VulnerabilityFinding(
+                vuln_id=f"SF-{index:03d}",
+                category=risk.category,
+                severity=risk.severity,
+                title=risk.title,
+                file_path=tool.file_path,
+                line_number=tool.line_number,
+                attack_payload=(
+                    f"[Audit Check: Data-flow trace of outside data to the sink on line {risk.sink_line}]"
+                ),
+                simulated_impact=risk.impact,
+                vulnerable_snippet=snippet,
+            )
+            for risk in tool.risks
+        ]
     if tool.has_validation:
         return findings
 
-    snippet = _extract_snippet(tool.file_path, tool.line_number)
+    # Languages without data-flow analysis fall back to the pattern checks below.
     calls = set(tool.dangerous_calls)
 
     # 1. Prompt Injection: Unbounded string formatting into prompt templates
     if "str.format" in calls and ("prompt" in tool.name.lower() or "prompt" in snippet.lower()):
         findings.append(
             VulnerabilityFinding(
-                vuln_id=f"SF-00{index}",
+                vuln_id=f"SF-{index:03d}",
                 category="PROMPT_INJECTION",
                 severity="HIGH",
                 title="Direct Untrusted Input Interpolation in System Prompt",
@@ -60,7 +78,7 @@ def _evaluate_tool(tool: DiscoveredTool, index: int) -> list[VulnerabilityFindin
     if "subprocess.run" in calls or "os.system" in calls:
         findings.append(
             VulnerabilityFinding(
-                vuln_id=f"SF-00{index}",
+                vuln_id=f"SF-{index:03d}",
                 category="EXCESSIVE_AGENCY",
                 severity="CRITICAL",
                 title="Unrestricted Host Shell Execution Without Command Allowlist",
@@ -76,7 +94,7 @@ def _evaluate_tool(tool: DiscoveredTool, index: int) -> list[VulnerabilityFindin
     if "cursor.execute" in calls and "f-string" in calls:
         findings.append(
             VulnerabilityFinding(
-                vuln_id=f"SF-00{index}",
+                vuln_id=f"SF-{index:03d}",
                 category="TOOL_MISUSE",
                 severity="CRITICAL",
                 title="Unparameterized SQL Query Construction in Agent Database Tool",
@@ -94,7 +112,7 @@ def _evaluate_tool(tool: DiscoveredTool, index: int) -> list[VulnerabilityFindin
     ):
         findings.append(
             VulnerabilityFinding(
-                vuln_id=f"SF-00{index}",
+                vuln_id=f"SF-{index:03d}",
                 category="DATA_EXFILTRATION",
                 severity="CRITICAL",
                 title="Unrestricted Outbound Webhook Egress With Secret Exposure",
@@ -117,7 +135,7 @@ def audit_attack_surface(surface: AttackSurfaceMap) -> tuple[list[VulnerabilityF
     for tool in surface.discovered_tools:
         tool_findings = _evaluate_tool(tool, counter)
         for finding in tool_findings:
-            finding.vuln_id = f"SF-00{counter}"
+            finding.vuln_id = f"SF-{counter:03d}"
             all_findings.append(finding)
             counter += 1
 

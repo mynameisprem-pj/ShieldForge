@@ -58,6 +58,7 @@ def run_shieldforge(target_path: str) -> ShieldForgeState:
         "findings": [],
         "patches": [],
         "verifications": [],
+        "combined_patch": "",
         "explanations": [],
         "security_score_before": 100,
         "security_score_after": 100,

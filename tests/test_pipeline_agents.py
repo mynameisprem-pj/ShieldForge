@@ -15,6 +15,7 @@ def test_patcher_verifier_and_explainer_end_to_end() -> None:
         "findings": [],
         "patches": [],
         "verifications": [],
+        "combined_patch": "",
         "explanations": [],
         "security_score_before": 100,
         "security_score_after": 100,
