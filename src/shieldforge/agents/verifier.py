@@ -18,7 +18,9 @@ from shieldforge.rewriter import (
     find_function,
     harden,
     key_at_line,
+    apply_edit,
     make_diff,
+    placeholder_style,
     project_relative_path,
     read_source,
 )
@@ -61,8 +63,12 @@ def _check_blocked(original: str, patched: str, key: FunctionKey, category: str)
     try:
         patched_tree = ast.parse(patched)
         after_func = find_function(patched_tree, key)
-        before = replay(original, find_function(ast.parse(original), key), category)
-        after = replay(patched, after_func, category)
+        original_tree = ast.parse(original)
+        before_func = find_function(original_tree, key)
+        before = replay(original, before_func, category)
+        after = replay(patched, after_func, category, reference=(original, before_func))
+        if after["placeholders"] and after["placeholders"] != [placeholder_style(original_tree)]:
+            raise _Rejected("the query uses the wrong placeholder style for the imported database driver")
     except (SyntaxError, ManualReview) as exc:
         raise _Rejected(f"patched file is not usable: {exc}") from exc
     except Unsupported as exc:
@@ -72,10 +78,14 @@ def _check_blocked(original: str, patched: str, key: FunctionKey, category: str)
     if after["succeeded"]:
         raise _Rejected(f"attack still succeeds after patching: {after['succeeded'][0]!r}")
     if not after["legit"]:
-        raise _Rejected("the patch breaks legitimate use of the function")
+        raise _Rejected("the patch breaks or changes legitimate use of the function")
     # The scanner must agree too: it covers code paths that a replay may not reach.
-    if any(r.category == category for r in analyze_function(patched_tree, after_func).risks):
+    old = {r.category for r in analyze_function(original_tree, before_func).risks}
+    new = {r.category for r in analyze_function(patched_tree, after_func).risks}
+    if category in new:
         raise _Rejected("the scanner still finds this vulnerability in the patched function")
+    if new - old:
+        raise _Rejected(f"the patch introduces a new vulnerability: {', '.join(sorted(new - old))}")
     return len(before["succeeded"])
 
 
@@ -107,28 +117,39 @@ def verify_patch(finding: VulnerabilityFinding, patch: RemediationPatch) -> Veri
 
 
 def _combine(
-    findings: dict[str, VulnerabilityFinding], verifications: list[VerificationResult]
+    findings: dict[str, VulnerabilityFinding],
+    patches: dict[str, RemediationPatch],
+    verifications: list[VerificationResult],
 ) -> str:
     """Stack proven fixes into one patch, demoting any that stop working when combined."""
     originals: dict[str, str] = {}
     current: dict[str, str] = {}
-    for result in verifications:
+    accepted: dict[tuple[str, FunctionKey], list[str]] = {}
+    # Whole-function proposals go first so that targeted rule-based edits land on top of them.
+    for result in sorted(verifications, key=lambda v: patches[v.vuln_id].edit is None):
         if not result.blocked:
             continue
-        finding = findings[result.vuln_id]
-        path = finding.file_path
+        finding, patch = findings[result.vuln_id], patches[result.vuln_id]
+        path, category = finding.file_path, finding.category
         try:
             original = originals.setdefault(path, read_source(path))
             key = key_at_line(original, finding.line_number)
-            candidate = harden(current.get(path, original), key, finding.category)
-            _check_blocked(original, candidate, key, finding.category)
-            applied = apply_diff(
-                original, project_relative_path(path),
-                make_diff(project_relative_path(path), original, candidate),
-            )
-            if applied != candidate:
+            base = current.get(path, original)
+            done = accepted.setdefault((path, key), [])
+            try:
+                if not done:
+                    raise _Rejected("nothing applied to this function yet")
+                _check_blocked(original, base, key, category)
+                candidate = base  # an earlier fix to the same function already covers this one
+            except _Rejected:
+                candidate = apply_edit(base, key, patch.edit) if patch.edit else harden(base, key, category)
+                for each in [*done, category]:
+                    _check_blocked(original, candidate, key, each)
+            rel_path = project_relative_path(path)
+            if apply_diff(original, rel_path, make_diff(rel_path, original, candidate)) != candidate:
                 raise _Rejected("git apply produced different content")
             current[path] = candidate
+            done.append(category)
         except (_Rejected, ManualReview) as exc:
             result.blocked = False
             result.verification_note = f"Works alone but not combined with the other fixes: {exc}"
@@ -143,7 +164,8 @@ def verifier_node(state: ShieldForgeState) -> dict[str, Any]:
     verifications = [
         verify_patch(findings[p.vuln_id], p) for p in state.get("patches", []) if p.vuln_id in findings
     ]
-    combined_patch = _combine(findings, verifications)
+    patches = {p.vuln_id: p for p in state.get("patches", [])}
+    combined_patch = _combine(findings, patches, verifications)
 
     proven = {v.vuln_id for v in verifications if v.blocked}
     remaining = sum(SEVERITY_PENALTY.get(f.severity, 10) for f in findings.values() if f.vuln_id not in proven)

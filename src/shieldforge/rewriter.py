@@ -13,6 +13,7 @@ import re
 import string
 
 from shieldforge.detector import HTTP_VERBS, dotted_name
+from shieldforge.state import FunctionEdit
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 FunctionKey = tuple[str, int]
@@ -99,6 +100,45 @@ def make_diff(rel_path: str, original: str, patched: str) -> str:
     ):
         output.append(line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n")
     return "".join(output)
+
+
+def placeholder_style(tree: ast.Module) -> str:
+    """Bound-parameter style of the imported database driver."""
+    roots = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            roots.add(node.module.split(".")[0])
+    qmark, fmt = bool(roots & QMARK_DRIVERS), bool(roots & FORMAT_DRIVERS)
+    if qmark == fmt:
+        raise ManualReview("database driver is unknown, so its placeholder style cannot be determined")
+    return "?" if qmark else "%s"
+
+
+def _shift_indent(code: str, columns: int) -> str:
+    """Indent (or dedent, when negative) code without touching the inside of multi-line strings."""
+    wrapped = code if columns >= 0 else f"if 1:\n{code}"
+    offset = 0 if columns >= 0 else 1
+    inside: set[int] = set()
+    for node in ast.walk(ast.parse(wrapped)):
+        if isinstance(node, (ast.Constant, ast.JoinedStr)) and node.end_lineno > node.lineno:
+            if isinstance(node, ast.JoinedStr) or isinstance(node.value, (str, bytes)):
+                inside.update(range(node.lineno + 1 - offset, node.end_lineno + 1 - offset))
+    lines = []
+    for number, line in enumerate(code.split("\n"), start=1):
+        if number in inside or not line.strip():
+            lines.append(line)
+        else:
+            lines.append(" " * columns + line if columns >= 0 else line[-columns:])
+    return "\n".join(lines)
+
+
+def dedented_function(source: str, key: FunctionKey) -> str:
+    """The function's source at column zero, without decorators."""
+    node = find_function(ast.parse(source), key)
+    code = function_source(source, key).replace("\r\n", "\n")
+    return _shift_indent(code, -node.col_offset) if node.col_offset else code
 
 
 class _Rewriter:
@@ -248,17 +288,27 @@ class _Rewriter:
                 '    raise ValueError("Blocked command that is not on the allowlist")',
             ])
 
+    def replace_function(self, edit: FunctionEdit) -> None:
+        """Swap in a proposed function after checking that it is the same function from the outside."""
+        try:
+            body = ast.parse(edit.function_code).body
+        except (SyntaxError, ValueError) as exc:
+            raise ManualReview(f"the proposed function does not parse: {exc}") from exc
+        if len(body) != 1 or type(body[0]) is not type(self.func) or body[0].name != self.func.name:
+            raise ManualReview("the proposal must contain exactly the original function")
+        if ast.dump(body[0].args) != ast.dump(self.func.args) or body[0].decorator_list:
+            raise ManualReview("the proposal must keep the original parameters and omit decorators")
+        for name in edit.allowlists:
+            if not re.fullmatch(r"SHIELDFORGE_ALLOWED_[A-Z_]+", name):
+                raise ManualReview(f"invalid allowlist name {name!r}")
+            self.need_allowlist(name, "Deny by default: list the exact values this agent may use.")
+        for name in edit.imports:
+            self.need_import("from urllib.parse import urlsplit" if name == "urlsplit" else f"import {name}", name)
+        code = _shift_indent(edit.function_code.strip("\n"), self.func.col_offset)
+        self.replace(self.func, code.lstrip(" ").rstrip().replace("\r\n", "\n").replace("\n", self.newline))
+
     def _placeholder(self) -> str:
-        roots = set()
-        for node in ast.walk(self.tree):
-            if isinstance(node, ast.Import):
-                roots |= {a.name.split(".")[0] for a in node.names}
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                roots.add(node.module.split(".")[0])
-        qmark, fmt = bool(roots & QMARK_DRIVERS), bool(roots & FORMAT_DRIVERS)
-        if qmark == fmt:
-            raise ManualReview("database driver is unknown, so its placeholder style cannot be determined")
-        return "?" if qmark else "%s"
+        return placeholder_style(self.tree)
 
     def _parameterize(self, query: ast.JoinedStr, placeholder: str) -> tuple[str, list[str]]:
         text, values = "", []
@@ -488,3 +538,13 @@ def harden(source: str, key: FunctionKey, category: str) -> str:
         return rewriter.finish()
     except (SyntaxError, ValueError) as exc:
         raise ManualReview(f"source could not be rewritten: {exc}") from exc
+
+
+def apply_edit(source: str, key: FunctionKey, edit: FunctionEdit) -> str:
+    """Return the whole file with one function replaced by a proposal, or raise ManualReview."""
+    try:
+        rewriter = _Rewriter(source, key)
+        rewriter.replace_function(edit)
+        return rewriter.finish()
+    except (SyntaxError, ValueError) as exc:
+        raise ManualReview(f"proposal could not be applied: {exc}") from exc

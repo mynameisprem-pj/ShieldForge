@@ -16,7 +16,8 @@ Developers and students are shipping autonomous AI agents at record speed—givi
 2. **Audits & Red-Teams** the discovered attack surface across 4 critical OWASP LLM risk vectors.
 3. **Patches** your own Python functions in place with unified Git diffs, or flags the finding for manual review when a safe fix cannot be derived.
 4. **Verifies** each patch by running `git apply` on a copy, then replaying attacks before and after against intercepted sinks. Only proven fixes raise the score (**5/100 to 100/100** on the bundled demo agent).
-5. **Explains** every finding clearly for student builders with **OWASP Top 10 for LLM Applications (2025)** lessons.
+5. **Asks Claude** (optional) for fixes the rules cannot derive. The verifier judges each proposal, and its rejection reason goes back to the model for up to three attempts.
+6. **Explains** every finding clearly for student builders with **OWASP Top 10 for LLM Applications (2025)** lessons.
 
 ---
 
@@ -103,6 +104,14 @@ shieldforge fixtures/vulnerable_support_agent
 shieldforge fixtures/vulnerable_support_agent --json
 ```
 
+### Optional: LLM Patcher
+```bash
+pip install -e ".[llm]"
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+shieldforge fixtures/llm_patcher_demo --llm   # four flaws the rules cannot fix
+```
+Off by default. When on, the affected functions and their file's import lines are sent to the Claude API, so do not use it on code you may not share. A model's fix is exported only if it passes the same attack replay as every other patch and a legitimate call still has the same effect. Each scan covers at most 10 findings.
+
 ### 4. Run the Automated Test Suite
 ```bash
 pytest -v
@@ -132,6 +141,7 @@ ShieldForge/
 │           ├── mapper.py                     # Agent 1: AST attack surface & trust boundary mapper
 │           ├── auditor.py                    # Agent 2: Security auditor & posture scorer
 │           ├── patcher.py                    # Agent 3: Patch generation or manual-review decision
+│           ├── llm_patcher.py                # Optional: Claude proposals with verifier feedback
 │           ├── verifier.py                   # Agent 4: git apply + attack replay verification
 │           └── explainer.py                  # Agent 5: Student OWASP Top 10 educator
 └── tests/                                    # Unit & end-to-end LangGraph tests
