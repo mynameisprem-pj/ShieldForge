@@ -317,7 +317,8 @@ col3.metric(
 col4.metric(
     "Verified Remediations",
     f"{verified_count}/{len(findings)}" if findings else "0 Required",
-    "Proven by attack replay" if findings else "No known issues",
+    "Proven by attack replay" if verified_count else ("Manual review needed" if findings else "No known issues"),
+    delta_color="normal" if verified_count or not findings else "off",
 )
 
 with st.expander("📡 View Complete LangGraph Execution Log", expanded=False):
