@@ -37,6 +37,15 @@ HTTP_CLIENTS = {
     "requests.Session", "requests.session", "httpx.Client", "httpx.AsyncClient", "aiohttp.ClientSession",
 }
 INTERPRETERS = {"sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "pwsh", "python", "python3", "node"}
+# Shells that join every argument after the flag into one script; others run only the next argument.
+JOINING_SHELLS = {"cmd", "cmd.exe", "powershell", "pwsh"}
+# Libraries whose query objects bind or quote values, and the calls that put raw SQL text into them.
+QUERY_LIBRARIES = ("sqlalchemy.", "psycopg.sql.", "psycopg2.sql.")
+TABLE_QUERIES = {"select", "insert", "update", "delete"}
+RAW_SQL_CALLS = {
+    "text", "literal_column", "TextClause", "SQL", "from_statement", "prefix_with", "suffix_with", "with_hint",
+    "with_statement_hint", "op",
+}
 # Results of these calls cannot carry an injection, whatever goes in.
 NEUTRAL_CALLS = {"int", "float", "len", "bool", "id", "hash", "round", "abs"}
 NEUTRAL_MODULES = {"time", "datetime", "uuid", "sys"}
@@ -136,7 +145,7 @@ class _FunctionAnalyzer:
         elif isinstance(node, (ast.AugAssign, ast.NamedExpr)) or (isinstance(node, ast.AnnAssign) and node.value):
             pairs = [(node.target, node.value)]
         elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-            pairs = [(node.target, node.iter)]
+            pairs = self._loop_pairs(node.target, node.iter)
         elif isinstance(node, ast.withitem):
             pairs = [(node.optional_vars, node.context_expr)]
         for target, value in pairs:
@@ -147,8 +156,20 @@ class _FunctionAnalyzer:
         if (
             isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr in ("append", "extend", "insert") and isinstance(node.func.value, ast.Name)
+            and node.func.value.id not in self.aliases  # sqlalchemy.insert(table) is not a list method
         ):
             self.bindings.setdefault(node.func.value.id, []).extend(node.args)
+
+    @staticmethod
+    def _loop_pairs(target: ast.expr, items: ast.expr) -> list[tuple[ast.expr, ast.expr]]:
+        """Loop bindings; counters from range() and enumerate() are plain integers."""
+        counter = ast.copy_location(ast.Constant(0), items)
+        name = dotted_name(items.func) if isinstance(items, ast.Call) else ""
+        if name == "range":
+            return [(target, counter)]
+        if name == "enumerate" and items.args and isinstance(target, ast.Tuple) and len(target.elts) == 2:
+            return [(target.elts[0], counter), (target.elts[1], items.args[0])]
+        return [(target, items)]
 
     def call_name(self, node: ast.AST) -> str:
         """Dotted call name with import aliases resolved."""
@@ -189,7 +210,8 @@ class _FunctionAnalyzer:
                     found |= self.origins(value, clean, category, seen | {name})
             elif name not in self.params:
                 if name not in self.module_values:
-                    found.add("param")  # closure variable or exception
+                    # closure variable or exception; a nested function's ``self`` is the enclosing method's
+                    found.add("self" if name in ("self", "cls") else "param")
                 elif SECRET_NAME.search(name) and self.module_values[name] is not None:
                     found.add("secret")
             return found
@@ -351,11 +373,12 @@ class _FunctionAnalyzer:
         program, rest = value.elts[0], value.elts[1:]
         if self.origins(program, clean) - {"env"}:
             return True
-        runs_code = isinstance(program, ast.Constant) and str(program.value).split("/")[-1].lower() in INTERPRETERS
-        runs_code = runs_code or self.call_name(program) == "sys.executable"
+        interpreter = str(program.value).split("/")[-1].lower() if isinstance(program, ast.Constant) else ""
+        runs_code = interpreter in INTERPRETERS or self.call_name(program) == "sys.executable"
         for index, part in enumerate(rest):
             if runs_code and isinstance(part, ast.Constant) and str(part.value).lower() in ("-c", "/c", "-e", "-command"):
-                return any(self.origins(p, clean, "EXCESSIVE_AGENCY") - {"env"} for p in rest[index + 1 :])
+                code = rest[index + 1 :] if interpreter in JOINING_SHELLS else rest[index + 1 : index + 2]
+                return any(self.origins(p, clean, "EXCESSIVE_AGENCY") - {"env"} for p in code)
         return False
 
     def _process(self, call: ast.Call, name: str) -> None:
@@ -400,6 +423,40 @@ class _FunctionAnalyzer:
             n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)
         )
 
+    def _query_object(self, node: ast.expr | None, seen: frozenset[str] = frozenset()) -> bool:
+        """True when a value is always a query object from a known library, never a plain string."""
+        if isinstance(node, ast.Name):
+            if node.id in seen:
+                return True  # stmt = stmt.where(...); the first assignment decides
+            values = self.bindings.get(node.id, [])
+            return node.id not in self.params and bool(values) and all(
+                self._query_object(v, seen | {node.id}) for v in values)
+        if isinstance(node, ast.IfExp):
+            return self._query_object(node.body, seen) and self._query_object(node.orelse, seen)
+        if not isinstance(node, ast.Call):
+            return False
+        if self.call_name(node.func).startswith(QUERY_LIBRARIES):
+            return True
+        if not isinstance(node.func, ast.Attribute):
+            return False
+        table_query = node.func.attr in TABLE_QUERIES and not node.args and not node.keywords
+        return table_query or self._query_object(node.func.value, seen)
+
+    def _raw_sql(self, node: ast.expr | None, clean: frozenset[str], seen: frozenset[str] = frozenset()) -> bool:
+        """True when outside data enters a query object as SQL text instead of as a bound value."""
+        for part in ast.walk(node) if node is not None else ():
+            if isinstance(part, ast.Name) and part.id not in seen and part.id not in self.params:
+                if any(self._raw_sql(v, clean, seen | {part.id}) for v in self.bindings.get(part.id, [])):
+                    return True
+            elif isinstance(part, ast.Call):
+                name = part.func.attr if isinstance(part.func, ast.Attribute) else (
+                    self.call_name(part.func).split(".")[-1])
+                if name in RAW_SQL_CALLS and any(
+                    self.origins(a, clean) & {"param", "call"} for a in [*part.args, *(k.value for k in part.keywords)]
+                ):
+                    return True
+        return False
+
     def _sql(self, call: ast.Call) -> None:
         if not call.args:
             return
@@ -410,6 +467,8 @@ class _FunctionAnalyzer:
         name = f"{dotted_name(call.func.value) or 'connection'}.{call.func.attr}"
 
         def risky(clean: frozenset[str]) -> bool:
+            if self._query_object(query):
+                return self._raw_sql(query, clean)
             value = self._single(query)
             if isinstance(value, ast.Call):  # query builders such as select(...) bind values themselves
                 known = self.call_name(value.func) in VALUE_CALLS or (
