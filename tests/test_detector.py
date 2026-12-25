@@ -11,6 +11,9 @@ from shieldforge.graph import run_shieldforge
 
 IMPORTS = """import os, sqlite3, shlex, html, sys, httpx, requests, subprocess, urllib.request
 import subprocess as sp
+import sqlalchemy as sa
+from sqlalchemy import select, text, literal_column
+from psycopg.sql import SQL as Sql, Identifier
 from subprocess import check_output as co
 from urllib.parse import urlparse
 ALLOWED = {"uptime"}
@@ -60,6 +63,18 @@ SHELL, SQL, EGRESS, PROMPT = "EXCESSIVE_AGENCY", "TOOL_MISUSE", "DATA_EXFILTRATI
         (SQL, "def f(cursor, x):\n    cursor.execute('SELECT * FROM {}'.format(x))"),
         (SQL, "def f(cursor, x):\n    q = 'SELECT * FROM t'\n    q += f' WHERE a={x}'\n    cursor.execute(q)"),
         (SQL, "def f(cursor, query):\n    return cursor.execute(query)"),
+        # raw text inside a query object is still raw
+        (SQL, "def f(session, x):\n    session.execute(text(f'SELECT * FROM t WHERE a={x}'))"),
+        (SQL, "def f(session, t, x):\n    session.execute(select(t).where(text(f'a={x}')))"),
+        (SQL, "def f(session, t, x):\n    q = select(t)\n    q = q.where(text('a=' + x))\n    session.execute(q)"),
+        (SQL, "def f(session, t, x):\n    c = literal_column(x)\n    q = select(t).where(c == 1)\n    session.execute(q)"),
+        (SQL, "def f(session, t, x):\n    q = select(t)\n    if x:\n        q = x\n    session.execute(q)"),
+        (SQL, "def f(session, t, x):\n    session.execute(t.select().prefix_with(x))"),
+        (SQL, "def f(cur, x):\n    cur.execute(Sql(x).format(Identifier('t')))"),
+        (SQL, "def f(cur, x):\n    cur.execute(Sql('SELECT {}').format(Sql(x)))"),
+        (SQL, "def f(conn, xs):\n    for i, x in enumerate(xs):\n        conn.execute(f'SELECT * FROM t WHERE a={x}')"),
+        (SHELL, "def f(x):\n    subprocess.run([sys.executable, '-c', x, 'a'])"),
+        (SHELL, "def f(x):\n    subprocess.run(['powershell', '-Command', 'echo', x])"),
         (EGRESS, "def f(url):\n    requests.post(url, data=os.environ['SECRET'])"),
         (EGRESS, "def f(url, body):\n    httpx.post(url, json=body)"),
         (EGRESS, "def f(host, body):\n    requests.post(f'https://{host}/x', json=body)"),
@@ -92,6 +107,14 @@ def test_vulnerable_code_is_reported(category: str, code: str) -> None:
         "def f(cursor, x):\n    cursor.execute(f'SELECT * FROM {TABLE} WHERE a=?', (x,))",
         "def f(cursor, x):\n    cursor.execute(f'SELECT * FROM t LIMIT {int(x)}')",
         "def f(cur, ids):\n    m = ','.join('?' for _ in ids)\n    cur.execute(f'SELECT * FROM t WHERE i IN ({m})', ids)",
+        "def f(session, t, x):\n    q = select(t)\n    if x:\n        q = q.where(t.c.a == x)\n    session.execute(q)",
+        "def f(session, t, x):\n    q = sa.insert(t).values(a=x)\n    session.execute(q)",
+        "def f(session, t, x):\n    session.execute(t.update().where(t.c.a == x).values(b=x))",
+        "def f(session, x):\n    session.execute(text('SELECT * FROM t WHERE a=:a').bindparams(a=x))",
+        "def f(cur, t, x):\n    q = Sql('SELECT * FROM {} WHERE a=%s').format(Identifier(t))\n    cur.execute(q, (x,))",
+        "def f(conn, n):\n    for i in range(n):\n        conn.execute(f'SELECT * FROM t{i}')",
+        "def f(conn, k):\n    conn.execute(f'DELETE FROM {self.table} WHERE k=?', (k,))",
+        "def f(x):\n    subprocess.run([sys.executable, '-c', 'import sys', x])",
         "def f(executor, task):\n    return executor.execute(task)",
         "def f(x):\n    requests.post('https://api.example.com/x', json=x, headers={'A': API_KEY})",
         "def f(x):\n    return requests.get(f'{BASE}/users/{x}')",
